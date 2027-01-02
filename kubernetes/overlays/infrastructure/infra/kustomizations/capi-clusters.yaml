@@ -1,0 +1,25 @@
+# The virtual clusters. No wait and no health checks on them: one broken cluster must not
+# hold up changes to the others.
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata:
+  name: capi-clusters
+  namespace: flux-system
+spec:
+  interval: 10m0s
+  retryInterval: 1m0s
+  path: ./kubernetes/overlays/infrastructure/infra/applications/capi-clusters
+  dependsOn:
+    - name: cluster-api-providers
+    - name: kamaji
+    - name: cert-manager-config
+    - name: external-dns-ipa
+    - name: flux-operator
+    - name: external-secrets-config
+  # Removing a slot file deletes that cluster. The ResourceSet and namespace opt out, and
+  # removing this Kustomization deletes nothing.
+  prune: true
+  deletionPolicy: Orphan
+  sourceRef:
+    kind: "GitRepository"
+    name: "flux-system"

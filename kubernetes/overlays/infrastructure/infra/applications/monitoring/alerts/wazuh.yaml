@@ -1,0 +1,42 @@
+# Whether the Wazuh manager works. The metrics are from wazuh-metrics on wazuh01, each minute (garage: "Metrics" in
+# wazuh/README.md). What Wazuh itself finds isn't sent to Alertmanager: version 5 has nothing for that yet.
+apiVersion: operator.victoriametrics.com/v1beta1
+kind: VMRule
+metadata:
+  name: wazuh
+spec:
+  groups:
+    - name: wazuh
+      rules:
+        # All of them if the container is down.
+        - alert: WazuhDaemonDown
+          expr: count(wazuh_manager_daemon_up == 0) > 0
+          for: 15m
+          labels:
+            severity: warning
+          annotations:
+            summary: "{{ $value }} of the Wazuh manager's daemons don't run"
+            description: "`wazuh_manager_daemon_up` says which. On wazuh01: `docker logs wazuh-manager` says why."
+        # The manager reads its certificate only when it starts, and the program that renews it restarts it. If that
+        # didn't work, HostCertExpiringSoon sees the new file and stays quiet, until every agent is cut off.
+        - alert: WazuhManagerCertificateOld
+          expr: |
+            max(host_cert_not_after_seconds{name="wazuh.internal"})
+            - max(wazuh_manager_certificate_not_after_seconds) > 0
+          for: 1h
+          labels:
+            severity: warning
+          annotations:
+            summary: "The Wazuh manager still uses its old certificate"
+            description: "It was renewed, but not loaded. When the old one expires, every agent of version 5 is cut off. On wazuh01: `docker restart -t 120 wazuh-manager`, and `journalctl -u host-cert-renew` says what went wrong."
+        # Also when the manager's container, wazuh01 or its Alloy is down, or port 1517 isn't served.
+        - alert: WazuhMetricsMissing
+          expr: |
+            time() - max(wazuh_manager_metrics_last_success_timestamp_seconds) > 900
+            or absent(wazuh_manager_metrics_last_success_timestamp_seconds)
+          for: 15m
+          labels:
+            severity: warning
+          annotations:
+            summary: "Nothing is known about the Wazuh manager"
+            description: "It may be down, or take no agents. On wazuh01: `docker ps`, `journalctl -u wazuh-metrics` and `journalctl -u alloy`."

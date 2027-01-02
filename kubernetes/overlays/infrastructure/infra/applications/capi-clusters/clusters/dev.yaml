@@ -1,0 +1,17 @@
+# The allocator picks the slot, which every address derives from. spec.slot pins one.
+apiVersion: capi.example.com/v1alpha1
+kind: VirtualCluster
+metadata:
+  name: dev
+  namespace: capi-clusters
+spec:
+  # Needs a worker template tagged k8s-<version> in Proxmox, with dashes for dots: k8s-v1-37-4.
+  version: v1.37.4
+  workers: 2
+  cores: 4
+  memoryMiB: 8192
+  controlPlaneReplicas: 2
+  # What its volumes may take up together, in GiB.
+  storageGiB: 200
+  # Emails, for cluster-admin through Authelia. k8s-infra-admins always have it.
+  owners: []

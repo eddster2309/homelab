@@ -1,0 +1,11 @@
+# Cluster API providers, installed by cluster-api-operator. All speak the v1beta2 contract.
+# No kubeadm control plane provider: control planes are Kamaji's.
+# No top-level "namespace:", as each provider has its own.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+- core.yaml
+- bootstrap-kubeadm.yaml
+- control-plane-kamaji.yaml
+- ipam-in-cluster.yaml
+- proxmox

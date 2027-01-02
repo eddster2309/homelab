@@ -1,0 +1,28 @@
+# Who may do what after logging in through Authelia (the API server's --oidc flags).
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: oidc-k8s-infra-admins
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: cluster-admin
+subjects:
+  - apiGroup: rbac.authorization.k8s.io
+    kind: Group
+    name: k8s-infra-admins
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: oidc-cluster-owner
+  annotations:
+    # "disabled" when the cluster has no owner: Flux then skips this object.
+    kustomize.toolkit.fluxcd.io/reconcile: "${owner_reconcile:=disabled}"
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: cluster-admin
+# A JSON list of users, from resourceset.yaml.
+subjects: ${owner_subjects:=[]}

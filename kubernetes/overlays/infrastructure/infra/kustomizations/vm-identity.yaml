@@ -1,0 +1,29 @@
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata:
+  name: vm-identity
+  namespace: flux-system
+spec:
+  interval: 10m0s
+  path: ./kubernetes/overlays/infrastructure/infra/applications/vm-identity
+  dependsOn:
+    # the ipa-acme ClusterIssuer, which has to list the name
+    - name: cert-manager-config
+    # the Proxmox token and the registry pull secret
+    - name: external-secrets-config
+    # Without its zone internal, external-dns puts the record in example.com, where
+    # it hides the missing one.
+    # It also brings the CRD DNSEndpoint, for vm-dns.
+    - name: external-dns-ipa
+    # the CRDs for IngressRouteTCP and VMPodScrape
+    - name: traefik
+    - name: monitoring
+  healthChecks:
+    - kind: Deployment
+      name: vm-identity
+      namespace: vm-identity
+      apiVersion: apps/v1
+  prune: true
+  sourceRef:
+    kind: "GitRepository"
+    name: "flux-system"

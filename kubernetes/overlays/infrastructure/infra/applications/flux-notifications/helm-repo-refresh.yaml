@@ -1,0 +1,76 @@
+# Refresh the chart indexes when Renovate's "Update Helm release ..." commit
+# arrives. They are otherwise fetched once a day, so a new chart version stays
+# "not found" until then.
+#
+# GitRepository event -> Alert -> Provider -> Receiver -> HelmRepositories.
+apiVersion: generators.external-secrets.io/v1alpha1
+kind: Password
+metadata:
+  name: helm-repo-refresh
+spec:
+  length: 48
+  digits: 10
+  symbols: 0
+  noUpper: false
+  allowRepeat: true
+---
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: helm-repo-refresh
+spec:
+  refreshPolicy: CreatedOnce
+  target:
+    name: helm-repo-refresh
+    creationPolicy: 'Owner'
+    template:
+      engineVersion: v2
+      data:
+        token: '{{ .password }}'
+        # Flux derives a Receiver's path as sha256(token + name + namespace).
+        address: 'http://webhook-receiver.flux-system.svc.cluster.local/hook/{{ printf "%shelm-repo-refreshflux-system" .password | sha256sum }}'
+  dataFrom:
+  - sourceRef:
+      generatorRef:
+        apiVersion: generators.external-secrets.io/v1alpha1
+        kind: Password
+        name: helm-repo-refresh
+---
+apiVersion: notification.toolkit.fluxcd.io/v1
+kind: Receiver
+metadata:
+  name: helm-repo-refresh
+spec:
+  type: generic
+  secretRef:
+    name: helm-repo-refresh
+  resources:
+  - apiVersion: source.toolkit.fluxcd.io/v1
+    kind: HelmRepository
+    name: '*'
+    matchLabels:
+      kustomize.toolkit.fluxcd.io/name: repositories-infra
+---
+apiVersion: notification.toolkit.fluxcd.io/v1
+kind: Provider
+metadata:
+  name: helm-repo-refresh
+spec:
+  type: generic
+  secretRef:
+    name: helm-repo-refresh
+---
+apiVersion: notification.toolkit.fluxcd.io/v1
+kind: Alert
+metadata:
+  name: helm-repo-refresh
+spec:
+  providerRef:
+    name: helm-repo-refresh
+  eventSeverity: info
+  eventSources:
+  - kind: GitRepository
+    name: flux-system
+  # Matched against "stored artifact for commit '<title>'".
+  inclusionList:
+  - "(?i)update helm release"

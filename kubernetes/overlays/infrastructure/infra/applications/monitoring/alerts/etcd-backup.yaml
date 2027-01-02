@@ -1,0 +1,36 @@
+# The encrypted etcd backups in S3 (garage: k8s/ansible/roles/etcd_backup), at 00:30 and 12:30. Each server
+# reports the time of the snapshot in the newest verified backup, whichever server made it.
+apiVersion: operator.victoriametrics.com/v1beta1
+kind: VMRule
+metadata:
+  name: etcd-backup
+spec:
+  groups:
+    - name: etcd-backup
+      rules:
+        - alert: EtcdBackupStale
+          expr: time() - max(etcd_backup_last_success_timestamp_seconds) > 26 * 3600
+          for: 10m
+          labels:
+            severity: critical
+          annotations:
+            summary: "No etcd backup for {{ $value | humanizeDuration }}"
+            description: "All three servers failed twice in a row. On k8s-node-1 to 3: `journalctl -u etcd-backup`."
+        - alert: EtcdBackupMetricMissing
+          expr: absent(etcd_backup_last_success_timestamp_seconds)
+          for: 1h
+          labels:
+            severity: critical
+          annotations:
+            summary: "Nothing is known about the etcd backups"
+            description: "A failing backup would go unnoticed. Check etcd-backup.timer on k8s-node-1 to 3, and node-exporter."
+        - alert: EtcdBackupServerFailing
+          expr: |
+            time() - etcd_backup_last_success_timestamp_seconds > 26 * 3600
+            unless on () (time() - max(etcd_backup_last_success_timestamp_seconds) > 26 * 3600)
+          for: 10m
+          labels:
+            severity: warning
+          annotations:
+            summary: "etcd-backup fails on {{ $labels.instance }}"
+            description: "Another server still makes the backups. There: `journalctl -u etcd-backup`."

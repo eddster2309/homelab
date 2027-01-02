@@ -1,0 +1,17 @@
+# For workloads that replicate their own data (CNPG runs 2 instances on
+# separate nodes). Longhorn's 3 replicas on top of that stored every database
+# 6 times; one local replica keeps writes on the node and skips Longhorn
+# rebuilds after a node outage (CNPG catches the standby up from WAL instead).
+apiVersion: storage.k8s.io/v1
+kind: StorageClass
+metadata:
+  name: longhorn-single
+provisioner: driver.longhorn.io
+allowVolumeExpansion: true
+reclaimPolicy: Delete
+volumeBindingMode: Immediate
+parameters:
+  numberOfReplicas: "1"
+  dataLocality: best-effort
+  staleReplicaTimeout: "30"
+  fsType: ext4

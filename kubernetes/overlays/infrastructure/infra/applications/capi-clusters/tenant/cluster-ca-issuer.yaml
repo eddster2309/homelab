@@ -1,0 +1,54 @@
+# Certificates for any <host>.<cluster>.example.com, wildcards too, for 90 days, from the
+# cluster's own CA in Vault. It is under the IPA CA, so everybody's devices trust them.
+#
+# cert-manager logs in with a token of the service account vault-login, which Vault checks with
+# the cluster's public key. So there is no Vault credential here. ../capi-ca.py sets up both.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: vault-login
+  namespace: cert-manager
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: vault-login
+  namespace: cert-manager
+rules:
+  - apiGroups: [""]
+    resources: [serviceaccounts/token]
+    resourceNames: [vault-login]
+    verbs: [create]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: vault-login
+  namespace: cert-manager
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: vault-login
+subjects:
+  - kind: ServiceAccount
+    name: cert-manager
+    namespace: cert-manager
+---
+apiVersion: cert-manager.io/v1
+kind: ClusterIssuer
+metadata:
+  name: cluster-ca
+spec:
+  vault:
+    server: https://vault.internal
+    path: capi-pki/${cluster}/sign/cluster
+    # The IPA CA (public), the same one as in components/ca-certs.
+    caBundle: LS0tLS1CRUdJTiBDRVJUSUZJQ0FURS0tLS0tCk1JSUVTakNDQXJLZ0F3SUJBZ0lCQVRBTkJna3Foa2lHOXcwQkFRc0ZBREEyTVJRd0VnWURWUVFLREF0RlJFUlQKVkVWU0xrTlBUVEVlTUJ3R0ExVUVBd3dWUTJWeWRHbG1hV05oZEdVZ1FYVjBhRzl5YVhSNU1CNFhEVEkxTURFeQpNREE0TlRreE4xb1hEVFExTURFeU1EQTROVGt4TjFvd05qRVVNQklHQTFVRUNnd0xSVVJFVTFSRlVpNURUMDB4CkhqQWNCZ05WQkFNTUZVTmxjblJwWm1sallYUmxJRUYxZEdodmNtbDBlVENDQWFJd0RRWUpLb1pJaHZjTkFRRUIKQlFBRGdnR1BBRENDQVlvQ2dnR0JBTlBBbXpuV05qQ25MdW43d0ttaExJZW9QZ2dXNWh2NVJXekpOV1NqUVo5SApLa0JvdDBNZFlhQWMxUTJjWU5ueGVXZ3VjVEZ5WEEzQTFaUU1iYkVOWU5pcHFkaGxoZVAxUkIrTFAzaE0venZiClpiQ0hyR3hWalMzbHNsdHBvU1M3NkRxRm1tQjl6S2NBZzZOajY3Tjd4elZHLzJyOXZ3Z3hPZmFadXcxcU41bjMKQlZHU1RHdkJRWFI3ZkI3V2dFS0ZseUFZc2pNNEhMNGZJYnVoTUhtVjhTL25RbkpVSzU5VnZuMHMzaXF1ZFk5VQpGWUJxNHo4aVZBMUlxdUJ6V2RlQkdYQXRreWNITXJzNnkvMzdCRmptYk1Kb29OdlZaZlpqVThGNUpWVjVMSExVCnRXZUFiL08yM0NLcnVQeEJCMlo4VHVOais4TS9hSWdkYjk5YWZzOWZlWmMyMXM2ZFUwaHNxdlhtNUhEVGtaT0kKM0tYWUd4M3dUQWo2S3d0RkJ0NVZNMUNoRDB6SVlFQmR3RzVnSWdnRTdaSzlCYUV3UEZycU5TdXZiNVlhWVJZRgpwbUY0aitZTGZQR1FGdEptakhTTHVRWFU0NGZDQ2t4UzBaVHNjaGl1UzhnRUl5VU5NZHJFd3VxVDkrbFJGZ2hOCjdWR21EN2QrRmFTb0xlZVpISGNiaHdJREFRQUJvMk13WVRBZEJnTlZIUTRFRmdRVWplcHg1SHA5cWVoZjlaTVoKME1INSt6VGhpQjB3SHdZRFZSMGpCQmd3Rm9BVWplcHg1SHA5cWVoZjlaTVowTUg1K3pUaGlCMHdEd1lEVlIwVApBUUgvQkFVd0F3RUIvekFPQmdOVkhROEJBZjhFQkFNQ0FjWXdEUVlKS29aSWh2Y05BUUVMQlFBRGdnR0JBTWNvCnRRTHF5VE8xbkxER2VEMFhEWmt3YWxTRzBLSVducXpFbDNlbmd2VDhyY1hvLzh1dk1LdXhjbThhSU5YVlFHNUoKSGNhZGRhc2Jlb01weE5MeU05QnFCcUdEZ3JGR1FXUkd2L21FcnltY1VSU25EdExoYXMxa3JHL3BXL240dGhsSwpDQWlZbHd4R1lDZEV0bDB3UWFuUTRHeHZ2cDdkZmQ2K3F3NXFraEFHUkdJcERjcDNjL0pYZGl3UFppd1dZa3pGCml4QUoxVzJSWTczRm12eWJBUG9sS0ZoWnlITVdDbkRhSEtTYXJ6T09rWU9KRk03ZGhyM2RQUFl6VGNsRGF3OW8KZ1FQUzVsYzR1cERsYk5KWkYvQW13R0ZHQnh4Q29ZMG01MFNJMklrWWx3dm9qWDljR3RKVVlHZHBvU3g5c1FhYgo5cGZJeURWaEd6akpXQ293OFNucktXcG1MQm9xZjRqMVRjNkVSZ1JRd2JwNk84N3R1alZOZ09TNzIvNmFuTGpvCldpdmVYV3U5QjRidjZxd2VPbHFIZXNnMzNRbkJGK1gyUWhEc0hSSzhZY2x4Rmt6eCtsY0ZEK2Q4WDk2YnV1ajEKVzdiRnh5cERSWWt0ZnRVenNMNWNiSDVCbnp1YkVXUGUrZE5Wc0VmZlQ2OEtSUzBGRXcvNU9rZEVQdVJhOHc9PQotLS0tLUVORCBDRVJUSUZJQ0FURS0tLS0tCg==
+    auth:
+      # Vault's JWT logins take the same request as its Kubernetes ones. The token's audience is
+      # vault://cluster-ca, from this issuer's name.
+      kubernetes:
+        mountPath: /v1/auth/capi/${cluster}
+        role: ${cluster}
+        serviceAccountRef:
+          name: vault-login

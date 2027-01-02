@@ -1,0 +1,27 @@
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: rdpgw
+spec:
+  podSelector: {}
+  policyTypes: [Ingress, Egress]
+  ingress:
+  # only Traefik: anything else could forge the Remote-User header
+  - from:
+    - namespaceSelector:
+        matchLabels:
+          role: ingress-controller
+  egress:
+  - ports:
+    - port: 53
+      protocol: UDP
+    - port: 53
+      protocol: TCP
+  # RDP to the Coder VMs' networks only (one /30 each behind capigw01, garage),
+  # whatever host /connect?host= names.
+  - to:
+    - ipBlock:
+        cidr: REDACTED_IP/24
+    ports:
+    - port: 3389
+      protocol: TCP

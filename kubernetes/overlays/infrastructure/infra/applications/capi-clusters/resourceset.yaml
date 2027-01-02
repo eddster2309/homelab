@@ -1,0 +1,1004 @@
+# Everything one virtual cluster needs, rendered once per ResourceSetInputProvider labelled
+# capi.example.com/cluster=true. The control plane runs here as pods (Kamaji), the workers
+# are VMs on hydrogen (Cluster API with the Proxmox provider).
+#
+# The provider is named slot-N (N = 1-63) and every address derives from N:
+#   workers        the Nth /28 of REDACTED_IP/22   (.+1 the gateway, .+2 to .+14 the workers)
+#   load balancers the Nth /28 of REDACTED_IP/22   (BGP only; Traefik on its second address)
+#   API server     10.20.1.(100+N), for the workers; people go through Traefik here
+#   CSI disks      vm-(9900+N)-pvc-*
+#   VM IDs         10000+100*N to +99
+#   on Proxmox     capi-N-<name>: storage, VM pool and login of the CSI driver
+# The network capiN, a VXLAN of its own, isn't made here: capigw01 (garage: capigw/) watches
+# the providers and Clusters and makes and removes it, and is its gateway and BGP peer.
+# In the same way capi-storage on hydrogen (garage: pve/ansible/roles/capi_storage) makes the
+# storage, pool and login, and puts the login into Vault. New workers wait for that.
+# The CSI controller runs here too (<name>-csi), so the Proxmox token never enters the cluster.
+# People and Coder don't make providers: they make a VirtualCluster (crd.yaml), and the
+# allocator makes the provider from it; see clusters/.
+# A provider under any other name renders nothing. Its values: name, version, workers,
+# cores, memoryMiB, controlPlaneReplicas, owner (emails, with commas between, or "");
+# and for capi-storage storageGiB, the limit of its volumes together (200 if not set).
+# All are strings.
+#
+# The template is one string with << >> delimiters. {{ }} passes through it, to the
+# cloud-init template on the workers and to External Secrets.
+#
+# One apply covers all clusters: an object the API server rejects holds up changes to
+# every cluster (it deletes nothing) until that provider is fixed.
+apiVersion: fluxcd.controlplane.io/v1
+kind: ResourceSet
+metadata:
+  name: capi-clusters
+  namespace: capi-clusters
+  annotations:
+    # Deleting this object deletes every virtual cluster.
+    kustomize.toolkit.fluxcd.io/prune: disabled
+    # Normally a change is seen at once. But a cluster that is deleted while it is still being
+    # made can be missed, and would then stay until the next look, by default an hour later.
+    fluxcd.controlplane.io/reconcileEvery: "5m"
+spec:
+  inputsFrom:
+    - apiVersion: fluxcd.controlplane.io/v1
+      kind: ResourceSetInputProvider
+      selector:
+        matchLabels:
+          capi.example.com/cluster: "true"
+  resourcesTemplate: |
+    <<- /* The part every chart installed into a virtual cluster shares. All install at once,
+           and their pods start when Cilium has made the first worker ready. RetryOnFailure
+           never uninstalls: while the workers are still booting installs time out, and
+           removing Cilium or a namespace then would undo the progress. No wait on
+           uninstall, so deleting a cluster isn't held up by its charts. Suspended while the
+           cluster is stopped (see $stopped). */>>
+    <<- define "release" >>
+    ---
+    apiVersion: helm.toolkit.fluxcd.io/v2
+    kind: HelmRelease
+    metadata:
+      name: << .cluster >>-<< .name >>
+      namespace: capi-clusters
+    spec:
+      interval: 30m
+      suspend: << .suspend >>
+      timeout: 10m
+      releaseName: << .name >>
+      targetNamespace: << .namespace >>
+      storageNamespace: << .namespace >>
+      kubeConfig:
+        secretRef:
+          name: << .cluster >>-kubeconfig
+          key: value
+      chartRef:
+        kind: << get . "chartKind" | default "OCIRepository" >>
+        name: capi-<< .name >>
+      install:
+        createNamespace: << .createNamespace >>
+        crds: CreateReplace
+        strategy:
+          name: RetryOnFailure
+          retryInterval: 30s
+      upgrade:
+        crds: CreateReplace
+        strategy:
+          name: RetryOnFailure
+          retryInterval: 30s
+      uninstall:
+        disableWait: true
+    <<- end >>
+    <<- /* Skip anything that isn't slot-1 .. slot-63. A provider's name can't change, so
+           this never removes a cluster that once rendered. */>>
+    <<- $n := inputs.provider.name | trimPrefix "slot-" | int >>
+    <<- if and (ge $n 1) (le $n 63) (eq inputs.provider.name (printf "slot-%d" $n)) >>
+    <<- /* Strings are stripped to the characters they may hold: whoever can write a
+           provider must not be able to write YAML into this template. */>>
+    <<- $name := regexReplaceAll "[^a-z0-9-]" (toString inputs.name) "" >>
+    <<- $version := regexReplaceAll "[^v0-9.]" (toString inputs.version) "" >>
+    <<- $owners := list >>
+    <<- range splitList "," (toString (get inputs "owner" | default "")) >>
+    <<- with regexReplaceAll "[^A-Za-z0-9@._+-]" . "" >>
+    <<- $owners = append $owners (dict "apiGroup" "rbac.authorization.k8s.io" "kind" "User" "name" .) >>
+    <<- end >>
+    <<- end >>
+    <<- /* No workers: Coder has stopped the workspace. The charts' pods can't run then, and an
+           update would wait out its timeout and be retried for ever, holding up the home
+           cluster's own releases. So the releases are suspended, and <name>-logs and <name>-dns
+           are scaled to nothing. <name>-csi keeps running: it detaches the volumes. */>>
+    <<- $stopped := eq (int inputs.workers) 0 >>
+    <<- /* Addresses. The /28s cross into the next /24 from slot 16 on. */>>
+    <<- $offset := mul 16 $n >>
+    <<- $third := div $offset 256 >>
+    <<- $fourth := mod $offset 256 >>
+    <<- $gateway := printf "10.20.%d.%d" (add 100 $third) (add $fourth 1) >>
+    <<- $subnet := printf "10.20.%d.%d/28" (add 100 $third) $fourth >>
+    <<- $workers := printf "10.20.%d.%d-10.20.%d.%d" (add 100 $third) (add $fourth 2) (add 100 $third) (add $fourth 14) >>
+    <<- $lbStart := printf "10.20.%d.%d" (add 104 $third) $fourth >>
+    <<- $lbStop := printf "10.20.%d.%d" (add 104 $third) (add $fourth 15) >>
+    <<- $traefikIP := printf "10.20.%d.%d" (add 104 $third) (add $fourth 1) >>
+    <<- $apiIP := printf "10.20.1.%d" (add 100 $n) >>
+    <<- $controllerVMID := add 9900 $n >>
+    <<- /* The provider repeats a delete by the VM's number. Without a range, a new VM of any
+           cluster could have that number by then, and be deleted. */>>
+    <<- $vmIDs := add 10000 (mul 100 $n) >>
+    <<- $apiName := printf "api.%s.example.com" $name >>
+    <<- $proxmox := printf "capi-%d-%s" $n $name >>
+
+    <<- /* Workers pull every image through Harbor's proxy projects (all public), with the
+           registry itself as containerd's fallback while Harbor is down. */>>
+    <<- $mirrors := dict
+          "docker.io" (list "https://registry-1.docker.io" "dockerio")
+          "ghcr.io" (list "https://ghcr.io" "ghcr")
+          "quay.io" (list "https://quay.io" "quay")
+          "lscr.io" (list "https://lscr.io" "lscrio")
+          "registry.k8s.io" (list "https://registry.k8s.io" "k8sio") >>
+    <<- $files := list >>
+    <<- range $registry, $mirror := $mirrors >>
+    <<- $toml := printf "server = %q\n\n[host.%q]\n  capabilities = [\"pull\", \"resolve\"]\n  override_path = true\n" (index $mirror 0) (printf "https://harbor.0b.au/v2/%s" (index $mirror 1)) >>
+    <<- $files = append $files (dict "path" (printf "/etc/containerd/certs.d/%s/hosts.toml" $registry) "owner" "root:root" "permissions" "0644" "content" $toml) >>
+    <<- end >>
+    <<- /* Only so that no worker is made before capi-storage has made the cluster's pool and
+           login: until then this secret doesn't exist, and Cluster API waits for it. The
+           provider must not try too early. After a clone that failed it tries again, but
+           never configures or starts that VM, and calls it ready. */>>
+    <<- $files = append $files (dict "path" "/etc/proxmox-storage" "owner" "root:root" "permissions" "0644" "contentFrom" (dict "secret" (dict "name" (printf "%s-csi" $name) "key" "storage"))) >>
+
+    <<- /* Cluster API's templates are immutable, so each is named after a hash of its
+           contents: any change makes new objects and rolls the workers, one at a time.
+           Bump revision to roll them when nothing here changed, e.g. after rebuilding the
+           worker image under the same tag. The old templates are pruned at once; Cluster
+           API tolerates that for MachineSets that are being replaced. */>>
+    <<- $revision := 2 >>
+    <<- $machine := dict
+          "templateSelector" (dict "matchTags" (list (printf "k8s-%s" ($version | replace "." "-"))) "matchPolicy" "uniqueSubset")
+          "full" true
+          "storage" "capi"
+          "pool" $proxmox
+          "vmIDRange" (dict "start" $vmIDs "end" (add $vmIDs 99))
+          "numSockets" 1
+          "numCores" (int inputs.cores)
+          "memoryMiB" (int inputs.memoryMiB)
+          "disks" (dict "bootVolume" (dict "disk" "scsi0" "sizeGb" 40))
+          "network" (dict "networkDevices" (list (dict "name" "net0" "bridge" (printf "capi%d" $n) "model" "virtio" "defaultIPv4" true)))
+          "tags" (list "capi" (printf "capi-%s" $name)) >>
+    <<- $bootstrap := dict
+          "users" (list (dict
+            "name" "cloud-user"
+            "shell" "/bin/bash"
+            "sudo" "ALL=(ALL) NOPASSWD:ALL"
+            "lockPassword" true
+            "sshAuthorizedKeys" (list
+              "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIIm4WAlqZMwE8GKdy2R1Weu03hmx+U7W9+i60uFgu78F garage-break-glass")))
+          "files" $files
+          "joinConfiguration" (dict "nodeRegistration" (dict "kubeletExtraArgs" (list
+            (dict "name" "provider-id" "value" "proxmox://'{{ ds.meta_data.instance_id }}'")
+            (dict "name" "node-labels" "value" "topology.kubernetes.io/region=pve,topology.kubernetes.io/zone=hydrogen")))) >>
+    <<- $machineName := printf "%s-workers-%s" $name (list $revision $machine | toJson | sha256sum | trunc 8) >>
+    <<- $bootstrapName := printf "%s-workers-%s" $name (list $revision $bootstrap | toJson | sha256sum | trunc 8) >>
+
+    <<- /* Cluster API objects. Deleting the Cluster deletes the rest in order (machines,
+           control plane, infrastructure), so those are kept out of the ResourceSet's own
+           pruning: removing them all at once would take the API server away first. */>>
+    ---
+    apiVersion: cluster.x-k8s.io/v1beta2
+    kind: Cluster
+    metadata:
+      name: << $name | quote >>
+      namespace: capi-clusters
+      labels:
+        # The slot stays taken while this Cluster is being deleted: capigw01, capi-storage
+        # and the allocator go by this label.
+        capi.example.com/slot: << $n | toString | quote >>
+    spec:
+      clusterNetwork:
+        apiServerPort: 6443
+        serviceDomain: cluster.local
+        pods:
+          cidrBlocks: ["REDACTED_IP/16"]
+        services:
+          cidrBlocks: ["REDACTED_IP/16"]
+      controlPlaneRef:
+        apiGroup: controlplane.cluster.x-k8s.io
+        kind: KamajiControlPlane
+        name: << $name | quote >>
+      infrastructureRef:
+        apiGroup: infrastructure.cluster.x-k8s.io
+        kind: ProxmoxCluster
+        name: << $name | quote >>
+    ---
+    apiVersion: infrastructure.cluster.x-k8s.io/v1alpha2
+    kind: ProxmoxCluster
+    metadata:
+      name: << $name | quote >>
+      namespace: capi-clusters
+      labels:
+        cluster.x-k8s.io/cluster-name: << $name | quote >>
+      annotations:
+        fluxcd.controlplane.io/prune: disabled
+    spec:
+      # Kamaji fills in controlPlaneEndpoint.
+      externalManagedControlPlane: true
+      allowedNodes: [hydrogen]
+      dnsServers: ["REDACTED_IP"]
+      ipv4Config:
+        addresses: [<< $workers | quote >>]
+        prefix: 28
+        gateway: << $gateway | quote >>
+      # The token only sees the VMs of virtual clusters, so the scheduler knows nothing of the
+      # other VMs' memory: hold all clusters' workers to half of the host's.
+      schedulerHints:
+        memoryAdjustment: 50
+    ---
+    apiVersion: controlplane.cluster.x-k8s.io/v1alpha2
+    kind: KamajiControlPlane
+    metadata:
+      name: << $name | quote >>
+      namespace: capi-clusters
+      labels:
+        cluster.x-k8s.io/cluster-name: << $name | quote >>
+      annotations:
+        fluxcd.controlplane.io/prune: disabled
+    spec:
+      version: << $version | quote >>
+      replicas: << int inputs.controlPlaneReplicas >>
+      dataStoreName: default
+      # This list replaces Kamaji's default, so it repeats that, and adds NodeRestriction: a
+      # kubelet may then only change its own Node and Pods, and only some kubernetes.io labels.
+      admissionControllers:
+        - CertificateApproval
+        - CertificateSigning
+        - CertificateSubjectRestriction
+        - DefaultIngressClass
+        - DefaultStorageClass
+        - DefaultTolerationSeconds
+        - LimitRanger
+        - MutatingAdmissionWebhook
+        - NamespaceLifecycle
+        - NodeRestriction
+        - PersistentVolumeClaimResize
+        - Priority
+        - ResourceQuota
+        - RuntimeClass
+        - ServiceAccount
+        - StorageObjectInUseProtection
+        - TaintNodesByCondition
+        - ValidatingAdmissionWebhook
+      # These pods run on the main cluster, whose containerd has no mirrors. The addons'
+      # images don't follow this and are set one by one.
+      registry: harbor.0b.au/k8sio
+      addons:
+        coreDNS:
+          # kubeadm appends only the image name, "coredns".
+          imageRepository: harbor.0b.au/k8sio/coredns
+          dnsServiceIPs: ["REDACTED_IP"]
+        konnectivity:
+          server:
+            port: 8132
+            image: harbor.0b.au/k8sio/kas-network-proxy/proxy-server
+            resources:
+              requests:
+                cpu: 25m
+                memory: 64Mi
+              limits:
+                cpu: 500m
+                memory: 512Mi
+          agent:
+            image: harbor.0b.au/k8sio/kas-network-proxy/proxy-agent
+            # Kamaji's default of 8 logs every packet. Logs are collected through this very
+            # agent (logs.alloy), so its own log would feed itself.
+            extraArgs:
+              - -v=0
+      kubelet:
+        cgroupfs: systemd
+        preferredAddressTypes: [InternalIP, ExternalIP, Hostname]
+      network:
+        serviceType: LoadBalancer
+        serviceLabels:
+          lb: bgp
+        serviceAnnotations:
+          lbipam.cilium.io/ips: << $apiIP | quote >>
+        # Only this cluster's workers and the main cluster's nodes, not the other clusters.
+        # People come through Traefik. A node port would be a way around it.
+        allocateLoadBalancerNodePorts: false
+        loadBalancerConfig:
+          loadBalancerSourceRanges: [<< $subnet | quote >>, "REDACTED_IP/24"]
+      apiServer:
+        # Clients asking for api.<name> get the certificate under the IPA CA. Everything else,
+        # connecting to the IP, gets the cluster CA's. Renewals are read from the mounted
+        # directory without a restart.
+        extraArgs:
+          - --tls-sni-cert-key=/etc/kubernetes/ipa/tls.crt,/etc/kubernetes/ipa/tls.key:<< $apiName >>
+          # As on the main cluster (garage: k8s/ansible/group_vars/k8s_cluster.yml).
+          - --oidc-client-id=kubelogin
+          - --oidc-groups-claim=groups
+          - --oidc-issuer-url=https://auth.0b.au
+          - --oidc-username-claim=email
+        extraVolumeMounts:
+          - name: ipa-api-tls
+            mountPath: /etc/kubernetes/ipa
+            readOnly: true
+        # The CPU limits here and below keep one busy cluster from slowing down the others and
+        # the main cluster. Normal use is well under half a core for all four together.
+        resources:
+          requests:
+            cpu: 250m
+            memory: 512Mi
+          limits:
+            cpu: "2"
+            memory: 2Gi
+      controllerManager:
+        resources:
+          requests:
+            cpu: 100m
+            memory: 256Mi
+          limits:
+            cpu: "1"
+            memory: 1Gi
+      scheduler:
+        resources:
+          requests:
+            cpu: 50m
+            memory: 128Mi
+          limits:
+            cpu: 500m
+            memory: 512Mi
+      deployment:
+        extraVolumes:
+          - name: ipa-api-tls
+            secret:
+              secretName: << $name >>-api-tls
+        # Kamaji fills in the label selector. The tainted netflow node is excluded anyway.
+        topologySpreadConstraints:
+          - maxSkew: 1
+            topologyKey: kubernetes.io/hostname
+            whenUnsatisfiable: ScheduleAnyway
+    ---
+    apiVersion: cluster.x-k8s.io/v1beta2
+    kind: MachineDeployment
+    metadata:
+      name: << $name >>-workers
+      namespace: capi-clusters
+      labels:
+        cluster.x-k8s.io/cluster-name: << $name | quote >>
+      annotations:
+        fluxcd.controlplane.io/prune: disabled
+    spec:
+      clusterName: << $name | quote >>
+      replicas: << int inputs.workers >>
+      selector:
+        matchLabels: {}
+      rollout:
+        strategy:
+          type: RollingUpdate
+          rollingUpdate:
+            maxSurge: 1
+            maxUnavailable: 0
+      template:
+        metadata:
+          labels:
+            cluster.x-k8s.io/cluster-name: << $name | quote >>
+        spec:
+          clusterName: << $name | quote >>
+          version: << $version | quote >>
+          bootstrap:
+            configRef:
+              apiGroup: bootstrap.cluster.x-k8s.io
+              kind: KubeadmConfigTemplate
+              name: << $bootstrapName >>
+          infrastructureRef:
+            apiGroup: infrastructure.cluster.x-k8s.io
+            kind: ProxmoxMachineTemplate
+            name: << $machineName >>
+          # So a stuck pod or volume can't hang a rollout or deletion for good.
+          deletion:
+            nodeDrainTimeoutSeconds: 300
+            # So a volume that can't be detached doesn't hold up a removal for long: when the
+            # cluster is deleted, <name>-csi goes at once. The disks aren't owned by the VM's
+            # number, so they survive the VM.
+            nodeVolumeDetachTimeoutSeconds: 60
+            nodeDeletionTimeoutSeconds: 300
+    ---
+    # Replaces a worker that never joins, e.g. after a failed clone, and one whose Node was
+    # deleted. No unhealthy conditions on purpose: when capigw01 or hydrogen is down every
+    # node looks unhealthy, and all workers would be rebuilt.
+    # Pruned with the rest: it only watches, and nothing should be replaced during a removal.
+    apiVersion: cluster.x-k8s.io/v1beta2
+    kind: MachineHealthCheck
+    metadata:
+      name: << $name >>-workers
+      namespace: capi-clusters
+      labels:
+        cluster.x-k8s.io/cluster-name: << $name | quote >>
+    spec:
+      clusterName: << $name | quote >>
+      selector:
+        matchLabels:
+          cluster.x-k8s.io/deployment-name: << $name >>-workers
+      checks:
+        # From when the VM is ready. Unset would be 10 minutes.
+        nodeStartupTimeoutSeconds: 1200
+    ---
+    apiVersion: infrastructure.cluster.x-k8s.io/v1alpha2
+    kind: ProxmoxMachineTemplate
+    metadata:
+      name: << $machineName >>
+      namespace: capi-clusters
+      labels:
+        cluster.x-k8s.io/cluster-name: << $name | quote >>
+    spec:
+      template:
+        spec: << $machine | toJson >>
+    ---
+    apiVersion: bootstrap.cluster.x-k8s.io/v1beta2
+    kind: KubeadmConfigTemplate
+    metadata:
+      name: << $bootstrapName >>
+      namespace: capi-clusters
+      labels:
+        cluster.x-k8s.io/cluster-name: << $name | quote >>
+    spec:
+      template:
+        spec: << $bootstrap | toJson >>
+    ---
+    # The API server's name, written to IPA by external-dns-ipa: the main cluster's Traefik
+    # (below). The names of the cluster's apps are written by <name>-dns.
+    apiVersion: externaldns.k8s.io/v1alpha1
+    kind: DNSEndpoint
+    metadata:
+      name: << $name | quote >>
+      namespace: capi-clusters
+    spec:
+      endpoints:
+        - dnsName: << $apiName >>
+          recordType: A
+          recordTTL: 60
+          targets: ["REDACTED_IP"]
+    ---
+    # For people: https://api.<name>.example.com. Traefik only looks at the name and
+    # passes the connection on, so the API server does TLS itself.
+    apiVersion: traefik.io/v1alpha1
+    kind: IngressRouteTCP
+    metadata:
+      name: << $name >>-api
+      namespace: capi-clusters
+    spec:
+      entryPoints: [websecure]
+      routes:
+        - match: HostSNI(`<< $apiName >>`)
+          services:
+            - name: << $name >>
+              port: 6443
+      tls:
+        passthrough: true
+    ---
+    apiVersion: cert-manager.io/v1
+    kind: Certificate
+    metadata:
+      name: << $name >>-api-tls
+      namespace: capi-clusters
+    spec:
+      secretName: << $name >>-api-tls
+      secretTemplate:
+        labels:
+          capi.example.com/api-tls: << $name | quote >>
+      dnsNames:
+        - << $apiName >>
+      privateKey:
+        algorithm: ECDSA
+        size: 256
+        rotationPolicy: Always
+      # From the Kubernetes CA in Vault, under IPA's (capi-ca.yaml).
+      issuerRef:
+        kind: Issuer
+        name: k8s-ca
+    ---
+    # capi-ca (capi-ca.yaml) reads the public key this cluster signs its tokens with, and no
+    # other Secret.
+    apiVersion: rbac.authorization.k8s.io/v1
+    kind: Role
+    metadata:
+      name: << $name >>-capi-ca
+      namespace: capi-clusters
+    rules:
+      - apiGroups: [""]
+        resources: [secrets]
+        resourceNames: [<< printf "%s-sa-certificate" $name | quote >>]
+        verbs: [get]
+    ---
+    apiVersion: rbac.authorization.k8s.io/v1
+    kind: RoleBinding
+    metadata:
+      name: << $name >>-capi-ca
+      namespace: capi-clusters
+    roleRef:
+      apiGroup: rbac.authorization.k8s.io
+      kind: Role
+      name: << $name >>-capi-ca
+    subjects:
+      - kind: ServiceAccount
+        name: capi-ca
+        namespace: capi-clusters
+    ---
+    # The config of this cluster's CSI controller (<name>-csi, below). Its Proxmox token only
+    # reaches this cluster's storage and VMs. capi-storage puts it into Vault.
+    apiVersion: external-secrets.io/v1
+    kind: ExternalSecret
+    metadata:
+      name: << $name >>-csi
+      namespace: capi-clusters
+    spec:
+      refreshInterval: "5m"
+      secretStoreRef:
+        name: vault-backend
+        kind: ClusterSecretStore
+      target:
+        name: << $name >>-csi
+        creationPolicy: Owner
+        template:
+          engineVersion: v2
+          templateFrom:
+            - configMap:
+                name: ipa-ca
+                items:
+                  - key: ca-certificates.crt
+          data:
+            # For the workers' bootstrap, above.
+            storage: << $proxmox >>
+            config.yaml: |
+              features:
+                provider: capmox
+                controllerVmID: << $controllerVMID >>
+              clusters:
+                # 443, not 8006: that one is blocked from here.
+                - url: https://pve.internal/api2/json
+                  ca_file: /etc/pve-ca/ca-certificates.crt
+                  token_id: "{{ .id }}"
+                  token_secret: "{{ .token }}"
+                  region: pve
+      data:
+        - secretKey: id
+          remoteRef:
+            key: capi/csi/<< $proxmox >>
+            property: id
+        - secretKey: token
+          remoteRef:
+            key: capi/csi/<< $proxmox >>
+            property: token
+
+    <<- template "release" (dict "cluster" $name "name" "cilium" "namespace" "kube-system" "createNamespace" false "suspend" $stopped) >>
+      values:
+        kubeProxyReplacement: true
+        k8sServiceHost: << $apiIP >>
+        k8sServicePort: 6443
+        tunnelProtocol: geneve
+        bpf:
+          masquerade: true
+        # SNAT, not the main cluster's DSR: Traefik's Local traffic policy keeps client
+        # addresses without it, and the Proxmox bridge firewall drops DSR replies.
+        loadBalancer:
+          mode: snat
+        bgpControlPlane:
+          enabled: true
+        ipam:
+          mode: cluster-pool
+          operator:
+            clusterPoolIPv4PodCIDRList: ["REDACTED_IP/16"]
+        operator:
+          replicas: 1
+    <<- template "release" (dict "cluster" $name "name" "cert-manager" "namespace" "cert-manager" "createNamespace" true "suspend" $stopped) >>
+      values:
+        crds:
+          enabled: true
+    <<- template "release" (dict "cluster" $name "name" "traefik" "namespace" "traefik" "createNamespace" true "suspend" $stopped) >>
+      values:
+        deployment:
+          kind: DaemonSet
+        ingressClass:
+          enabled: true
+          isDefaultClass: true
+        # One address for the cluster. Local: only nodes running Traefik announce it,
+        # and client addresses survive.
+        service:
+          labels:
+            lb: bgp
+          annotations:
+            lbipam.cilium.io/ips: << $traefikIP | quote >>
+            # A name that always exists: Coder checks it to see that the cluster is ready.
+            external-dns.kubernetes.io/hostname: ingress.<< $name >>.example.com
+          spec:
+            type: LoadBalancer
+            externalTrafficPolicy: Local
+        additionalArguments:
+          - "--entrypoints.web.http.redirections.entrypoint.to=:443"
+          - "--entrypoints.web.http.redirections.entrypoint.scheme=https"
+          - "--entrypoints.web.http.redirections.entrypoint.permanent=true"
+          - "--global.sendanonymoususage=false"
+    <<- /* The namespace comes from <name>-tenant; installs are retried until it exists. */>>
+    <<- template "release" (dict "cluster" $name "name" "proxmox-csi" "namespace" "csi-proxmox" "createNamespace" false "suspend" $stopped) >>
+      # Only the node part runs in the cluster. The controller is <name>-csi, below.
+      postRenderers:
+        - kustomize:
+            patches:
+              - target:
+                  kind: Deployment
+                  name: proxmox-csi-proxmox-csi-plugin-controller
+                patch: |
+                  $patch: delete
+                  apiVersion: apps/v1
+                  kind: Deployment
+                  metadata:
+                    name: proxmox-csi-proxmox-csi-plugin-controller
+      values:
+        storageClass:
+          - name: proxmox
+            storage: << $proxmox >>
+            reclaimPolicy: Delete
+            fstype: ext4
+            ssd: true
+            mountOptions:
+              - discard
+            annotations:
+              storageclass.kubernetes.io/is-default-class: "true"
+    <<- template "release" (dict "cluster" $name "name" "metrics-server" "chartKind" "HelmChart" "namespace" "kube-system" "createNamespace" false "suspend" $stopped) >>
+      values:
+        # As on the main cluster (applications/metrics-server).
+        image:
+          repository: registry.k8s.io/metrics-server/metrics-server
+          # renovate: datasource=docker depName=registry.k8s.io/metrics-server/metrics-server
+          tag: v0.9.2
+        args:
+          - --kubelet-insecure-tls
+          - --kubelet-preferred-address-types=InternalIP
+    ---
+    # Sends the cluster's logs and events to Loki, and its metrics to VictoriaMetrics, from here
+    # (logs.alloy, metrics.alloy). Starts once Cluster API has made the kubeconfig. Not while the
+    # cluster is stopped.
+    apiVersion: apps/v1
+    kind: Deployment
+    metadata:
+      name: << $name >>-logs
+      namespace: capi-clusters
+      labels:
+        app.kubernetes.io/name: capi-logs
+        app.kubernetes.io/instance: << $name | quote >>
+      annotations:
+        reloader.stakater.com/auto: "true"
+    spec:
+      replicas: << if $stopped >>0<< else >>1<< end >>
+      strategy:
+        type: Recreate
+      selector:
+        matchLabels:
+          app.kubernetes.io/name: capi-logs
+          app.kubernetes.io/instance: << $name | quote >>
+      template:
+        metadata:
+          labels:
+            app.kubernetes.io/name: capi-logs
+            app.kubernetes.io/instance: << $name | quote >>
+        spec:
+          automountServiceAccountToken: false
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 473
+            runAsGroup: 473
+            fsGroup: 473
+          containers:
+            - name: alloy
+              image: docker.io/grafana/alloy:v1.23.0
+              args:
+                - run
+                # All *.alloy files in it.
+                - /etc/alloy
+                - --storage.path=/var/lib/alloy/data
+                - --server.http.listen-addr=REDACTED_IP:12345
+                - --disable-reporting
+              env:
+                - name: CLUSTER
+                  value: << $name | quote >>
+              readinessProbe:
+                httpGet:
+                  path: /-/ready
+                  port: 12345
+              resources:
+                requests:
+                  cpu: 20m
+                  memory: 100Mi
+                limits:
+                  memory: 512Mi
+              volumeMounts:
+                - name: config
+                  mountPath: /etc/alloy
+                - name: kubeconfig
+                  mountPath: /etc/kubeconfig
+                  readOnly: true
+                # Where it is up to in each log. A new pod reads them again, and Loki drops
+                # the duplicates.
+                - name: data
+                  mountPath: /var/lib/alloy/data
+          volumes:
+            - name: config
+              configMap:
+                name: capi-logs
+            - name: kubeconfig
+              secret:
+                secretName: << $name >>-kubeconfig
+                defaultMode: 0440
+            - name: data
+              emptyDir: {}
+    ---
+    # Writes the names of the cluster's Ingresses and LoadBalancers to IPA, from here: the
+    # key for that never enters the cluster. Only names below the cluster's own; those of
+    # a deleted cluster are removed by dns-cleanup.yaml, which goes by the owner ID.
+    # Not while the cluster is stopped: its records stay as they are.
+    apiVersion: apps/v1
+    kind: Deployment
+    metadata:
+      name: << $name >>-dns
+      namespace: capi-clusters
+      labels:
+        app.kubernetes.io/name: capi-dns
+        app.kubernetes.io/instance: << $name | quote >>
+      annotations:
+        reloader.stakater.com/auto: "true"
+    spec:
+      replicas: << if $stopped >>0<< else >>1<< end >>
+      strategy:
+        type: Recreate
+      selector:
+        matchLabels:
+          app.kubernetes.io/name: capi-dns
+          app.kubernetes.io/instance: << $name | quote >>
+      template:
+        metadata:
+          labels:
+            app.kubernetes.io/name: capi-dns
+            app.kubernetes.io/instance: << $name | quote >>
+        spec:
+          automountServiceAccountToken: false
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 65532
+            runAsGroup: 65532
+            fsGroup: 65532
+          containers:
+            - name: external-dns
+              image: registry.k8s.io/external-dns/external-dns:v0.24.0
+              args:
+                - --kubeconfig=/etc/kubeconfig/value
+                - --source=ingress
+                - --source=service
+                # Many manifests still have external-dns.alpha.kubernetes.io.
+                - --enable-legacy-annotation-prefix
+                - --service-type-filter=LoadBalancer
+                - --domain-filter=<< $name >>.example.com
+                - --policy=sync
+                - --registry=txt
+                - --txt-owner-id=capi-<< $name >>
+                # Changes are handled at once (--events); this is only the check in between.
+                - --events
+                - --interval=5m
+                - --log-format=json
+                - --provider=rfc2136
+                - --rfc2136-host=ipa01.internal
+                - --rfc2136-port=53
+                - --rfc2136-zone=example.com
+                - --rfc2136-tsig-keyname=acme-update
+                - --rfc2136-tsig-secret-alg=hmac-sha512
+                - --rfc2136-tsig-axfr
+              env:
+                - name: EXTERNAL_DNS_RFC2136_TSIG_SECRET
+                  valueFrom:
+                    secretKeyRef:
+                      name: ipa-tsig-secret
+                      key: rfc2136_tsig_secret
+              resources:
+                requests:
+                  cpu: 10m
+                  memory: 48Mi
+                limits:
+                  memory: 128Mi
+              volumeMounts:
+                - name: kubeconfig
+                  mountPath: /etc/kubeconfig
+                  readOnly: true
+          volumes:
+            - name: kubeconfig
+              secret:
+                secretName: << $name >>-kubeconfig
+                defaultMode: 0440
+    ---
+    # The CSI driver's controller: makes, attaches and grows the volumes, from here, so the
+    # cluster never holds the Proxmox token. The images are those of the chart in charts.yaml,
+    # which runs the node part in the cluster: keep them in step. Runs while the cluster is
+    # stopped too, so that the volumes are detached when the last worker goes.
+    apiVersion: apps/v1
+    kind: Deployment
+    metadata:
+      name: << $name >>-csi
+      namespace: capi-clusters
+      labels:
+        app.kubernetes.io/name: capi-csi
+        app.kubernetes.io/instance: << $name | quote >>
+      annotations:
+        reloader.stakater.com/auto: "true"
+    spec:
+      replicas: 1
+      # Never two at once: there is no leader election.
+      strategy:
+        type: Recreate
+      selector:
+        matchLabels:
+          app.kubernetes.io/name: capi-csi
+          app.kubernetes.io/instance: << $name | quote >>
+      template:
+        metadata:
+          labels:
+            app.kubernetes.io/name: capi-csi
+            app.kubernetes.io/instance: << $name | quote >>
+        spec:
+          automountServiceAccountToken: false
+          enableServiceLinks: false
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 65532
+            runAsGroup: 65532
+            fsGroup: 65532
+            seccompProfile:
+              type: RuntimeDefault
+          containers:
+            - name: controller
+              image: ghcr.io/sergelogvinov/proxmox-csi-controller:v0.23.0
+              args:
+                - --kubeconfig=/etc/kubeconfig/value
+                - --csi-address=unix:///csi/csi.sock
+                - --cloud-config=/etc/proxmox/config.yaml
+              securityContext: &restricted
+                allowPrivilegeEscalation: false
+                readOnlyRootFilesystem: true
+                capabilities:
+                  drop: [ALL]
+              resources: &small
+                requests:
+                  cpu: 10m
+                  memory: 32Mi
+                limits:
+                  memory: 128Mi
+              volumeMounts:
+                - name: socket
+                  mountPath: /csi
+                - name: config
+                  mountPath: /etc/proxmox
+                  readOnly: true
+                # ca_file in config.yaml.
+                - name: pve-ca
+                  mountPath: /etc/pve-ca
+                  readOnly: true
+                - name: kubeconfig
+                  mountPath: /etc/kubeconfig
+                  readOnly: true
+            - name: csi-attacher
+              image: registry.k8s.io/sig-storage/csi-attacher:v4.13.1
+              args:
+                - --kubeconfig=/etc/kubeconfig/value
+                - --csi-address=unix:///csi/csi.sock
+                - --timeout=3m
+                - --default-fstype=ext4
+              securityContext: *restricted
+              resources: *small
+              volumeMounts: &sidecar-mounts
+                - name: socket
+                  mountPath: /csi
+                - name: kubeconfig
+                  mountPath: /etc/kubeconfig
+                  readOnly: true
+            # The capacity objects go to the cluster's csi-proxmox, and have no owner: this
+            # pod isn't in that cluster.
+            - name: csi-provisioner
+              image: registry.k8s.io/sig-storage/csi-provisioner:v6.4.1
+              args:
+                - --kubeconfig=/etc/kubeconfig/value
+                - --csi-address=unix:///csi/csi.sock
+                - --timeout=3m
+                - --default-fstype=ext4
+                - --enable-capacity
+                - --capacity-ownerref-level=-1
+              env:
+                - name: NAMESPACE
+                  value: csi-proxmox
+                - name: POD_NAME
+                  valueFrom:
+                    fieldRef:
+                      fieldPath: metadata.name
+              securityContext: *restricted
+              resources: *small
+              volumeMounts: *sidecar-mounts
+            - name: csi-resizer
+              image: registry.k8s.io/sig-storage/csi-resizer:v2.3.1
+              args:
+                - --kubeconfig=/etc/kubeconfig/value
+                - --csi-address=unix:///csi/csi.sock
+                - --timeout=3m
+                - --handle-volume-inuse-error=false
+              securityContext: *restricted
+              resources: *small
+              volumeMounts: *sidecar-mounts
+          volumes:
+            - name: socket
+              emptyDir: {}
+            - name: config
+              secret:
+                secretName: << $name >>-csi
+                defaultMode: 0440
+                items:
+                  - key: config.yaml
+                    path: config.yaml
+            - name: pve-ca
+              secret:
+                secretName: << $name >>-csi
+                defaultMode: 0440
+                items:
+                  - key: ca-certificates.crt
+                    path: ca-certificates.crt
+            - name: kubeconfig
+              secret:
+                secretName: << $name >>-kubeconfig
+                defaultMode: 0440
+    ---
+    # BGP, the address pool and the certificate issuer (tenant/). A Kustomization
+    # can't depend on a HelmRelease, so it just retries until Cilium's and cert-manager's
+    # CRDs exist.
+    apiVersion: kustomize.toolkit.fluxcd.io/v1
+    kind: Kustomization
+    metadata:
+      name: << $name >>-tenant
+      namespace: capi-clusters
+    spec:
+      interval: 10m
+      retryInterval: 15s
+      timeout: 5m
+      path: ./kubernetes/overlays/infrastructure/infra/applications/capi-clusters/tenant
+      prune: true
+      # The whole cluster goes away with it.
+      deletionPolicy: Orphan
+      sourceRef:
+        kind: GitRepository
+        name: flux-system
+        namespace: flux-system
+      kubeConfig:
+        secretRef:
+          name: << $name >>-kubeconfig
+          key: value
+      postBuild:
+        substitute:
+          cluster: << $name | quote >>
+          gateway: << $gateway | quote >>
+          lb_start: << $lbStart | quote >>
+          lb_stop: << $lbStop | quote >>
+    ---
+    # Who may log in (access/). Fails until the control plane has made the kubeconfig.
+    apiVersion: kustomize.toolkit.fluxcd.io/v1
+    kind: Kustomization
+    metadata:
+      name: << $name >>-access
+      namespace: capi-clusters
+    spec:
+      interval: 10m
+      retryInterval: 15s
+      timeout: 1m
+      path: ./kubernetes/overlays/infrastructure/infra/applications/capi-clusters/access
+      prune: true
+      # The whole cluster goes away with it.
+      deletionPolicy: Orphan
+      sourceRef:
+        kind: GitRepository
+        name: flux-system
+        namespace: flux-system
+      kubeConfig:
+        secretRef:
+          name: << $name >>-kubeconfig
+          key: value
+      postBuild:
+        substitute:
+          owner_subjects: << $owners | toJson | quote >>
+          owner_reconcile: << if $owners >>enabled<< else >>disabled<< end >>
+    <<- end >>

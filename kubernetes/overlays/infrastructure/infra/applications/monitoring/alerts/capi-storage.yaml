@@ -1,0 +1,43 @@
+# The service on hydrogen that makes each virtual cluster's storage and login (garage:
+# pve/ansible/roles/capi_storage). It writes these to a file that Alloy reads.
+apiVersion: operator.victoriametrics.com/v1beta1
+kind: VMRule
+metadata:
+  name: capi-storage
+spec:
+  groups:
+    - name: capi-storage
+      rules:
+        # A full pass runs every 5 minutes.
+        - alert: CapiStorageFailing
+          expr: time() - capi_storage_last_success_timestamp_seconds > 1200
+          for: 1m
+          labels:
+            severity: warning
+          annotations:
+            summary: "The storage service of the virtual clusters has not had a good pass for {{ $value | humanizeDuration }}"
+            description: "New clusters get no workers and no storage. Existing ones keep running. `journalctl -u capi-storage` on hydrogen says why."
+        - alert: CapiStorageMetricsMissing
+          expr: absent(capi_storage_last_success_timestamp_seconds)
+          for: 15m
+          labels:
+            severity: warning
+          annotations:
+            summary: "The storage service of the virtual clusters sends no metrics"
+            description: "Check `systemctl status capi-storage alloy` on hydrogen."
+        - alert: CapiStorageNearlyFull
+          expr: capi_storage_used_bytes / capi_storage_quota_bytes > 0.9
+          for: 15m
+          labels:
+            severity: warning
+          annotations:
+            summary: "Virtual cluster {{ $labels.name }} (slot {{ $labels.slot }}) has used {{ $value | humanizePercentage }} of its storage"
+            description: "At 100% its volumes fail to write. Delete volumes, or raise storageGiB in its slot."
+        - alert: CapiStorageHeld
+          expr: capi_storage_held > 0
+          for: 5m
+          labels:
+            severity: warning
+          annotations:
+            summary: "capi-storage keeps the volumes and logins of {{ $value }} virtual clusters that are gone"
+            description: "Several virtual clusters disappeared from Kubernetes at once, or the namespace capi-clusters was made again, so nothing of theirs is deleted until it is released. If they were meant to go, on hydrogen run `python3 -I /usr/local/lib/capi-storage/capi_storage.py --release capi-<N>-<name>` for each. If they should exist, find out why Kubernetes doesn't list them."

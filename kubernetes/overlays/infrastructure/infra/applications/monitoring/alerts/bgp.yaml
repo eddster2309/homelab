@@ -1,0 +1,97 @@
+# BGP on OPNsense: the sessions, and who announces each service address. The nodes' sessions
+# (applications/cilium-bgp) come from Cilium, the rest from OPNsense's API (exporters/opnsense).
+# Losing one of several announcers takes no address away, so nothing else shows it.
+# The virtual clusters' own sessions with capigw01 are in capigw.yaml.
+apiVersion: operator.victoriametrics.com/v1beta1
+kind: VMRule
+metadata:
+  name: bgp
+spec:
+  groups:
+    - name: bgp
+      rules:
+        # Also for a node with no session at all, such as a new one. A node that is down has its own alerts.
+        - alert: CiliumBGPSessionDown
+          expr: |
+            up{job="cilium-agent"} == 1
+              unless on (instance) cilium_bgp_control_plane_session_state == 1
+          for: 10m
+          labels:
+            severity: warning
+          annotations:
+            summary: "{{ $labels.node }} has no BGP session with OPNsense"
+            description: "It gets no traffic for the LoadBalancer addresses in REDACTED_IP/24. On OPNsense: `vtysh -c 'show bgp summary'`. The node must be a neighbour there and in the alias K8S_BGP_Peers. See https://wiki.0b.au/network/bgp."
+        # The k8s nodes are left to CiliumBGPSessionDown, and the travel router is mostly away.
+        # max by (peer): the state label changes while a session retries.
+        - alert: BGPPeerDown
+          expr: max by (peer) (opnsense_bgp_peer_info{state!="Established", peer!~"travel-router|k8s-.*"}) == 1
+          for: 5m
+          labels:
+            severity: warning
+          annotations:
+            summary: "OPNsense has no BGP session with {{ $labels.peer }}"
+            description: "Check that the machine is up and its BGP daemon runs. On OPNsense: `vtysh -c 'show bgp summary'`. See https://wiki.0b.au/network/bgp."
+        # Nothing when OPNsense's table can't be read at all: that is OPNsenseBGPMetricsMissing.
+        - alert: ServiceAddressGone
+          expr: |
+            (
+              absent(opnsense_bgp_path_valid{prefix="REDACTED_IP/32"})
+              or absent(opnsense_bgp_path_valid{prefix="REDACTED_IP/32"})
+              or absent(opnsense_bgp_path_valid{prefix="REDACTED_IP/32"})
+              or absent(opnsense_bgp_path_valid{prefix="REDACTED_IP/32"})
+              or absent(opnsense_bgp_path_valid{prefix="REDACTED_IP/32"})
+              or absent(opnsense_bgp_path_valid{prefix="REDACTED_IP/32"})
+            ) and on () (count(opnsense_bgp_path_valid) > 0)
+          for: 2m
+          labels:
+            severity: critical
+          annotations:
+            summary: "Nothing announces {{ $labels.prefix }}"
+            description: "The service at this address can't be reached. Check its servers and their BGP daemons: `vtysh -c 'show bgp ipv4 {{ $labels.prefix }}'` on OPNsense. See https://wiki.0b.au/network/bgp."
+        # DNS and NTP each have two servers, and the NVR as backup (REDACTED_IP).
+        - alert: ServiceAddressOneServer
+          expr: |
+            count by (prefix) (
+              opnsense_bgp_path_best{prefix=~"REDACTED_IP/32|REDACTED_IP/32", peer_id!="REDACTED_IP"}
+              or opnsense_bgp_path_multipath{prefix=~"REDACTED_IP/32|REDACTED_IP/32", peer_id!="REDACTED_IP"}
+            ) < 2
+          for: 10m
+          labels:
+            severity: warning
+          annotations:
+            summary: "Only one server announces {{ $labels.prefix }}"
+            description: "It still works, without a second server. Find the one that is missing (REDACTED_IP: blocky01 and blocky02, REDACTED_IP: ntp01 and ntp02) and check its service and BGP daemon. See https://wiki.0b.au/network/bgp."
+        # The best path is the backup only when no other is left: ipa02 for LDAP, the NVR for DNS and NTP.
+        - alert: OnlyBackupAnnouncing
+          expr: |
+            opnsense_bgp_path_best{prefix="REDACTED_IP/32", peer_id="REDACTED_IP"}
+            or opnsense_bgp_path_best{prefix=~"REDACTED_IP/32|REDACTED_IP/32", peer_id="REDACTED_IP"}
+          for: 5m
+          labels:
+            severity: warning
+          annotations:
+            summary: "Only the backup announces {{ $labels.prefix }}"
+            description: "The main servers are gone and {{ $labels.nexthop }} carries the service alone. Check them (LDAP: ipa01, DNS: blocky01 and blocky02, NTP: ntp01 and ntp02). See https://wiki.0b.au/network/bgp."
+        - alert: BGPSessionFlapping
+          expr: increase(opnsense_bgp_peer_connections_dropped_total{peer!="travel-router"}[1h]) > 3
+          labels:
+            severity: warning
+          annotations:
+            summary: "The BGP session with {{ $labels.peer }} keeps dropping"
+            description: "It dropped {{ $value | humanize }} times in an hour. Check the machine's BGP log and its link, and on OPNsense System > Log Files > Routing. See https://wiki.0b.au/network/bgp."
+        - alert: OPNsenseBGPMetricsMissing
+          expr: absent(opnsense_bgp_peer_info) or absent(opnsense_bgp_path_valid)
+          for: 15m
+          labels:
+            severity: warning
+          annotations:
+            summary: "No BGP metrics from OPNsense"
+            description: "The other BGP alerts are blind. Check `kubectl -n monitoring logs deploy/opnsense-json-exporter`, that FRR runs on OPNsense, and that the API user still has the Routing privilege. See https://wiki.0b.au/network/bgp."
+        - alert: BGPAddressProbeFailing
+          expr: probe_success{job="blackbox-bgp"} == 0
+          for: 5m
+          labels:
+            severity: warning
+          annotations:
+            summary: "{{ $labels.instance }} doesn't answer"
+            description: "DNS on REDACTED_IP or LDAPS on REDACTED_IP fails, also if the address is still announced. Check the service on its servers, and for LDAPS the certificate. See https://wiki.0b.au/network/bgp."

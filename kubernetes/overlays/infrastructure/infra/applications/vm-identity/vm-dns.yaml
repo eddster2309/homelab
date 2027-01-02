@@ -1,0 +1,215 @@
+# DNS records for all running VMs and containers: <name>.vm.internal.
+#
+#   Proxmox (names, addresses) -> vm-dns -> DNSEndpoint "vms" -> external-dns-ipa -> IPA
+#
+# Runs once a minute, and at once when the signer has issued a certificate. The DNSEndpoint is
+# made by the pod and isn't in git. Deleting it deletes the records, until the next run.
+#
+# Apart from the signer, with an account of its own: this one can't log in to Vault, and the
+# signer's has no rights in the cluster but reviewing tokens.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: vm-dns
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: vm-dns
+rules:
+  - apiGroups: [externaldns.k8s.io]
+    resources: [dnsendpoints]
+    resourceNames: [vms]
+    verbs: [get, update]
+  # RBAC can't limit this by name. Nothing else in this namespace makes DNSEndpoints.
+  - apiGroups: [externaldns.k8s.io]
+    resources: [dnsendpoints]
+    verbs: [create]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: vm-dns
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: vm-dns
+subjects:
+  - kind: ServiceAccount
+    name: vm-dns
+    namespace: vm-identity
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: vm-dns
+  labels:
+    app: vm-dns
+  # No Reloader annotation, for the same reason as in deployment.yaml.
+spec:
+  # Two would only do the same work twice.
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: vm-dns
+  template:
+    metadata:
+      labels:
+        app: vm-dns
+    spec:
+      serviceAccountName: vm-dns
+      imagePullSecrets:
+        - name: vm-identity-registry
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        fsGroup: 1000
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: vm-dns
+          # Same image and tag as in deployment.yaml; Renovate bumps all five
+          image: registry.git.0b.au/homelab/vm-identity/signer:1.0.12
+          command: [python, /app/vm_dns.py]
+          args: [/etc/vm-identity/vm-dns.json]
+          ports:
+            - name: status
+              containerPort: 8080
+            - name: wake
+              containerPort: 8081
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: status
+            periodSeconds: 10
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: status
+            periodSeconds: 30
+          securityContext:
+            readOnlyRootFilesystem: true
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: [ALL]
+          volumeMounts:
+            - name: config
+              mountPath: /etc/vm-identity
+              readOnly: true
+            - name: proxmox
+              mountPath: /etc/vm-identity-proxmox
+              readOnly: true
+            - name: ipa-ca
+              mountPath: /etc/ssl/ipa
+              readOnly: true
+          resources:
+            requests:
+              cpu: 20m
+              memory: 64Mi
+            limits:
+              memory: 256Mi
+      volumes:
+        - name: config
+          configMap:
+            name: vm-identity
+        - name: proxmox
+          secret:
+            secretName: vm-identity-proxmox
+            defaultMode: 0440
+        - name: ipa-ca
+          configMap:
+            name: ipa-ca
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: vm-dns
+spec:
+  selector:
+    app: vm-dns
+  ports:
+    - name: wake
+      port: 8081
+      targetPort: wake
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: vm-dns
+spec:
+  podSelector:
+    matchLabels:
+      app: vm-dns
+  policyTypes: [Ingress, Egress]
+  ingress:
+    # the signer
+    - from:
+        - podSelector:
+            matchLabels:
+              app: vm-identity
+      ports:
+        - port: 8081
+          protocol: TCP
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: monitoring
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: vmagent
+      ports:
+        - port: 8080
+          protocol: TCP
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+          podSelector:
+            matchLabels:
+              k8s-app: kube-dns
+      ports:
+        - port: 53
+          protocol: UDP
+        - port: 53
+          protocol: TCP
+    # hydrogen, the Proxmox API. OPNsense lets the cluster in on 443 only, not on 8006
+    - to:
+        - ipBlock:
+            cidr: REDACTED_IP/32
+      ports:
+        - port: 443
+          protocol: TCP
+---
+# The API server runs on the nodes' own network, which a NetworkPolicy can't name in Cilium.
+# On top of the policy above.
+apiVersion: cilium.io/v2
+kind: CiliumNetworkPolicy
+metadata:
+  name: vm-dns-kube-api
+spec:
+  endpointSelector:
+    matchLabels:
+      app: vm-dns
+  egress:
+    - toEntities:
+        - kube-apiserver
+      toPorts:
+        - ports:
+            - port: "6443"
+              protocol: TCP
+---
+apiVersion: operator.victoriametrics.com/v1beta1
+kind: VMPodScrape
+metadata:
+  name: vm-dns
+spec:
+  selector:
+    matchLabels:
+      app: vm-dns
+  podMetricsEndpoints:
+    - port: status
+      path: /metrics

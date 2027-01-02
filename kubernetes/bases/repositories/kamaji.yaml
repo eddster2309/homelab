@@ -1,0 +1,15 @@
+# Clastix publishes no pinned Kamaji chart, only "latest", so the chart comes from the git tag.
+# Bump together with image.tag in the kamaji overlay.
+apiVersion: source.toolkit.fluxcd.io/v1
+kind: GitRepository
+metadata:
+  name: kamaji
+  namespace: flux-system
+spec:
+  interval: 24h
+  url: https://github.com/clastix/kamaji
+  ref:
+    tag: 26.12.5-edge
+  ignore: |
+    /*
+    !/charts/

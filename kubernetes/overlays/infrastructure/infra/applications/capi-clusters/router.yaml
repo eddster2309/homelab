@@ -1,0 +1,49 @@
+# What capigw01's reconciler (garage: capigw/) logs in with, from outside the cluster, to
+# learn which clusters and Coder workspaces exist and give each one its network.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: capi-router
+---
+# A token that doesn't expire, for the VM's config: it is copied to Vault by hand. The
+# token controller fills in the data, which Flux leaves alone as it sets none.
+apiVersion: v1
+kind: Secret
+metadata:
+  name: capi-router-token
+  annotations:
+    kubernetes.io/service-account.name: capi-router
+type: kubernetes.io/service-account-token
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: capi-router
+rules:
+- apiGroups: [fluxcd.controlplane.io]
+  resources: [resourcesetinputproviders]
+  verbs: [get, list, watch]
+- apiGroups: [cluster.x-k8s.io]
+  resources: [clusters]
+  verbs: [get, list, watch]
+- apiGroups: [capi.example.com]
+  resources: [workspacenetworks]
+  verbs: [get, list, watch]
+# capi-storage compares this namespace's UID, to notice a rebuilt home cluster, whose
+# missing clusters don't mean deleted ones.
+- apiGroups: [""]
+  resources: [namespaces]
+  resourceNames: [capi-clusters]
+  verbs: [get]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: capi-router
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: capi-router
+subjects:
+- kind: ServiceAccount
+  name: capi-router

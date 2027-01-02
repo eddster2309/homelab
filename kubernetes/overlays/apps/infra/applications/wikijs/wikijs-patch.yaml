@@ -1,0 +1,59 @@
+apiVersion: helm.toolkit.fluxcd.io/v2
+kind: HelmRelease
+metadata:
+  name: wikijs
+spec:
+  values:
+    # image.tag is left unset: each chart version pins the matching wiki image.
+
+    # OIDC (Authelia) is configured in Admin -> Authentication and stored in the database;
+    # Wiki.js 3 has no file/env setting for it. See the `wikijs` client in authelia's
+    # config.oidc.yaml for the redirect URI, which carries the strategy's UUID.
+    admin:
+      existingSecret: wikijs-admin
+      existingSecretPasswordKey: password
+    extraEnv:
+      - name: ADMIN_EMAIL
+        valueFrom:
+          secretKeyRef:
+            name: wikijs-admin
+            key: email
+    # S3 storage target credentials (Admin -> Storage -> S3 leaves the keys empty).
+    extraEnvFrom:
+      - secretRef:
+          name: wikijs-s3
+
+    postgresql:
+      enabled: false
+    externalDatabase:
+      connectionString:
+        existingSecret: wikijs-db-app
+        existingSecretKey: uri
+      ssl:
+        enabled: true
+        existingSecret: wikijs-db-ca
+        caKey: ca.crt
+
+    # Single replica on emptyDir: /wiki/data only holds caches rebuilt from the database.
+    persistence:
+      enabled: false
+      sizeLimit: 5Gi
+
+    resources:
+      requests:
+        cpu: 100m
+        memory: 512Mi
+      limits:
+        memory: 2Gi
+
+    ingress:
+      enabled: true
+      className: traefik
+      hosts:
+        - host: wiki.0b.au
+          paths:
+            - path: /
+              pathType: Prefix
+
+    podAnnotations:
+      reloader.stakater.com/auto: "true"

@@ -1,0 +1,55 @@
+# One virtual Kubernetes cluster per VirtualCluster (crd.yaml): Git's are in clusters/, Coder makes
+# its own. The allocator (allocator.py) gives each a slot: the ResourceSetInputProvider slot-N.
+# tenant/ is not listed here: it is applied into each virtual cluster (resourceset.yaml).
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: capi-clusters
+resources:
+  - namespace.yaml
+  - crd.yaml
+  - allocator.yaml
+  - charts.yaml
+  - resourceset.yaml
+  - contexts.yaml
+  - coder.yaml
+  - dns-cleanup.yaml
+  - capi-ca.yaml
+  - router.yaml
+  - netbox-sync.yaml
+  - storage.yaml
+  - network-policy.yaml
+  # A cluster exists while its VirtualCluster is listed here. Not now: clusters/dev.yaml.
+configMapGenerator:
+  # Fixed name, for resourceset.yaml; Reloader restarts the pods when it changes.
+  - name: capi-logs
+    files:
+      - logs.alloy
+      - metrics.alloy
+    options:
+      disableNameSuffixHash: true
+  - name: capi-dns-cleanup
+    files:
+      - on-delete.sh
+      - dns-cleanup.sh
+    options:
+      disableNameSuffixHash: true
+  - name: capi-tls-cleanup
+    files:
+      - on-delete.sh
+      - tls-cleanup.sh
+    options:
+      disableNameSuffixHash: true
+  - name: capi-ca
+    files:
+      - capi-ca.py
+    options:
+      disableNameSuffixHash: true
+  - name: capi-allocator
+    files:
+      - allocator.py
+    options:
+      disableNameSuffixHash: true
+components:
+  # ConfigMap ipa-ca: Proxmox's certificate is signed by IPA, and each cluster's CSI
+  # controller gets this bundle next to its token.
+  - ../../../../../components/ca-certs

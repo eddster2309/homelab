@@ -1,0 +1,65 @@
+# ipa01's nightly backup to S3 and its hourly `ipa-healthcheck --output-type prometheus` (garage: freeipa).
+# The backup writes its metric after a successful upload only.
+apiVersion: operator.victoriametrics.com/v1beta1
+kind: VMRule
+metadata:
+  name: freeipa
+spec:
+  groups:
+    - name: freeipa
+      rules:
+        # It starts at 03:30 each night.
+        - alert: IpaBackupStale
+          expr: time() - ipa_backup_last_success_timestamp_seconds > 26 * 3600
+          for: 5m
+          labels:
+            severity: critical
+          annotations:
+            summary: "No FreeIPA backup for {{ $value | humanizeDuration }}"
+            description: "Last night's backup on {{ $labels.instance }} failed. Check `journalctl -u ipa-s3-backup`; `systemctl start ipa-s3-backup` tries again."
+        # Also when ipa01 or its Alloy is down.
+        - alert: IpaBackupMetricMissing
+          expr: absent(ipa_backup_last_success_timestamp_seconds)
+          for: 30m
+          labels:
+            severity: critical
+          annotations:
+            summary: "Nothing is known about FreeIPA's backups"
+            description: "ipa01 has not reported its last backup for 30 minutes, so a failing backup would go unnoticed. Check Alloy on ipa01."
+        # Only results that occur have a series, so there is none without findings.
+        - alert: IpaHealthcheckFindings
+          expr: sum by (instance, result) (ipa_healthcheck{result=~"ERROR|CRITICAL"}) > 0
+          for: 5m
+          labels:
+            severity: warning
+          annotations:
+            summary: "FreeIPA's health check on {{ $labels.instance }} has {{ $value }} findings ({{ $labels.result }})"
+            description: "`ipa-healthcheck --failures-only` there lists them. The metric follows at the next run."
+        - alert: IpaServiceDown
+          expr: ipa_service_state == 0
+          for: 5m
+          labels:
+            severity: critical
+          annotations:
+            summary: "FreeIPA's service {{ $labels.service }} on {{ $labels.instance }} was down at the last health check"
+            description: "`ipactl status` there says whether it still is. The metric follows at the next run of the health check."
+        # IPA's own certificates, many of which no probe sees. The check only reports one that expires
+        # within 28 days, which is also when certmonger starts to renew it.
+        - alert: IpaCertificateExpiringSoon
+          expr: ipa_cert_expiration - time() < 14 * 86400
+          for: 1h
+          labels:
+            severity: warning
+          annotations:
+            summary: "A certificate of FreeIPA on {{ $labels.instance }} expires in {{ $value | humanizeDuration }}"
+            description: "certmonger should have renewed it. There: `getcert list -i {{ $labels.certificate_request_id }}`."
+        - alert: IpaHealthcheckStale
+          expr: |
+            time() - ipa_healthcheck_last_success_timestamp_seconds > 6 * 3600
+            or absent(ipa_healthcheck_last_success_timestamp_seconds)
+          for: 1h
+          labels:
+            severity: warning
+          annotations:
+            summary: "FreeIPA's health check doesn't run"
+            description: "ipa01 has no result from the last 6 hours, so replication, certificates and services go unchecked. `systemctl list-timers` there."

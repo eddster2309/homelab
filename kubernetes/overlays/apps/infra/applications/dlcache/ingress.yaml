@@ -1,0 +1,21 @@
+# Internal only (no websecure-pub) and without Authelia: the clients are build
+# scripts and VMs. nginx.conf allowlists the upstream hosts.
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: dlcache
+  annotations:
+    traefik.ingress.kubernetes.io/router.entrypoints: websecure
+spec:
+  ingressClassName: traefik
+  rules:
+    - host: cache.0b.au
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: dlcache
+                port:
+                  name: http

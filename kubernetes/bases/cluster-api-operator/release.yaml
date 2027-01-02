@@ -1,0 +1,21 @@
+apiVersion: helm.toolkit.fluxcd.io/v2
+kind: HelmRelease
+metadata:
+  name: cluster-api-operator
+spec:
+  interval: 30m
+  install:
+    remediation:
+      retries: -1
+  upgrade:
+    remediation:
+      retries: -1
+  chart:
+    spec:
+      chart: cluster-api-operator
+      version: "*"
+      sourceRef:
+        kind: HelmRepository
+        name: cluster-api-operator
+        namespace: flux-system
+      interval: 12h

@@ -1,0 +1,64 @@
+# Behind log.internal (log-core.yaml), which is the only way in from outside the
+# cluster and requires a client certificate. This has no Ingress of its own and doesn't
+# authenticate: it sends metrics and logs to their stores, in the homelab tenant only.
+apiVersion: operator.victoriametrics.com/v1beta1
+kind: VMAuth
+metadata:
+  name: ingest
+spec:
+  # Fronts every external write, so don't make it a single point of failure.
+  replicaCount: 2
+  resources:
+    requests:
+      cpu: 50m
+      memory: 64Mi
+    limits:
+      memory: 256Mi
+
+  # Requests carry no credentials. Traefik has checked the certificate, also for revocation.
+  unauthorizedUserAccessSpec:
+    url_map:
+      # Metrics -> homelab (accountID 0). Deliberately the whole /insert/0/ tree
+      # rather than just prometheus remote write: log-core.yaml lists the exact
+      # paths. Another account, such as /insert/1/, matches nothing here.
+      - src_paths: ["/insert/0/.+"]
+        url_prefix: ["http://vminsert-vicmetrics-victoria-metrics-k8s-stack.monitoring.svc.cluster.local:8480"]
+
+      # Logs -> homelab. Push only.
+      # Grafana reads Loki in-cluster, so nothing needs queries here. The
+      # tenant header is forced rather than passed through, so a client cannot
+      # select a tenant by setting it themselves.
+      - src_paths:
+          - "/loki/api/v1/push"
+        url_prefix:
+          - "http://loki-gateway.monitoring.svc.cluster.local:80"
+        headers:
+          - "X-Scope-OrgID: homelab"
+
+    # No default_url on purpose: an unmatched path should fail rather than be
+    # silently routed somewhere.
+---
+# vmauth doesn't authenticate, so only Traefik, which checks the certificate, may connect.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: vmauth-ingest
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: vmauth
+      app.kubernetes.io/instance: ingest
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              role: ingress-controller
+      ports:
+        - port: 8427
+          protocol: TCP
+    # Its metrics, also those of the config-reloader.
+    - from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: vmagent

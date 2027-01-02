@@ -1,0 +1,12 @@
+resources:
+  - opnsense.yaml
+  - speedtest.yaml
+  - blackbox-icmp.yaml
+  - blackbox-http.yaml
+  - omada.yaml
+  - draytek.yaml
+  - home-assistant.yaml
+  - kube-system.yaml
+  - kamaji-etcd.yaml
+  - capi-clusters.yaml
+  - blackbox-bgp.yaml

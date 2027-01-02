@@ -1,0 +1,36 @@
+namespace: monitoring
+resources: 
+- authelia.yaml
+- longhorn.yaml
+- wazuh.yaml
+- dsl-line.yaml
+# Copied from victoria-metrics-k8s-stack, which can only put all of its dashboards
+# in one folder (Kubernetes). Its own copies are off in vic-metrics-patch.yaml.
+configMapGenerator:
+- name: grafana-dashboards-configmap-victoriametrics-cluster
+  files:
+  - victoriametrics/victoriametrics-cluster.json
+- name: grafana-dashboards-configmap-victoriametrics-operator
+  files:
+  - victoriametrics/victoriametrics-operator.json
+- name: grafana-dashboards-configmap-victoriametrics-vmagent
+  files:
+  - victoriametrics/victoriametrics-vmagent.json
+- name: grafana-dashboards-configmap-victoriametrics-vmalert
+  files:
+  - victoriametrics/victoriametrics-vmalert.json
+- name: grafana-dashboards-configmap-alertmanager-overview
+  files:
+  - vm-stack/alertmanager-overview.json
+- name: grafana-dashboards-configmap-grafana-overview
+  files:
+  - vm-stack/grafana-overview.json
+- name: grafana-dashboards-configmap-node-exporter-full
+  files:
+  - vm-stack/node-exporter-full.json
+generatorOptions:
+  disableNameSuffixHash: true
+  labels:
+    grafana_dashboard: "1"
+  annotations:
+    grafana_folder: Monitoring

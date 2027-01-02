@@ -1,0 +1,46 @@
+apiVersion: operator.victoriametrics.com/v1beta1
+kind: VMServiceScrape
+metadata:
+  name: opnsense-exporter
+spec:
+  selector:
+    matchLabels:
+      app: opnsense-exporter
+  endpoints:
+    - port: metrics
+      path: /metrics
+      interval: 1m
+      scrapeTimeout: 45s
+      relabelConfigs:
+        - targetLabel: instance
+          replacement: jack-cbr-fw01
+---
+apiVersion: operator.victoriametrics.com/v1beta1
+kind: VMStaticScrape
+metadata:
+  name: opnsense-bgp
+spec:
+  jobName: opnsense-bgp
+  targetEndpoints:
+    - path: /probe
+      interval: 30s
+      targets: ["opnsense-json-exporter.monitoring.svc.cluster.local:7979"]
+      labels:
+        module: bgp_summary
+      params:
+        module: [bgp_summary]
+        target: ["https://REDACTED_IP/api/quagga/diagnostics/bgpsummary"]
+      relabelConfigs:
+        - targetLabel: instance
+          replacement: jack-cbr-fw01
+    - path: /probe
+      interval: 30s
+      targets: ["opnsense-json-exporter.monitoring.svc.cluster.local:7979"]
+      labels:
+        module: bgp_routes
+      params:
+        module: [bgp_routes]
+        target: ["https://REDACTED_IP/api/quagga/diagnostics/search_bgproute4"]
+      relabelConfigs:
+        - targetLabel: instance
+          replacement: jack-cbr-fw01

@@ -1,0 +1,18 @@
+# capi-ca and capi-allocator (applications/capi-clusters), for ../alerts/capi-clusters.yaml.
+apiVersion: operator.victoriametrics.com/v1beta1
+kind: VMPodScrape
+metadata:
+  name: capi-clusters
+spec:
+  jobLabel: app.kubernetes.io/name
+  namespaceSelector:
+    matchNames:
+      - capi-clusters
+  selector:
+    matchExpressions:
+      - key: app.kubernetes.io/name
+        operator: In
+        values: [capi-ca, capi-allocator]
+  podMetricsEndpoints:
+    - port: metrics
+      path: /metrics

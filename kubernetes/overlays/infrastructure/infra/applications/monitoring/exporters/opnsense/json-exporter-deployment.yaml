@@ -1,0 +1,70 @@
+# json_exporter sends the API key to whatever target a request names: netpol.yaml lets only
+# vmagent in, and lets it reach only the firewall.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: opnsense-json-exporter
+  labels:
+    app: opnsense-json-exporter
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: opnsense-json-exporter
+  template:
+    metadata:
+      labels:
+        app: opnsense-json-exporter
+      annotations:
+        reloader.stakater.com/auto: "true"
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65534
+        runAsGroup: 65534
+        seccompProfile:
+          type: RuntimeDefault
+        fsGroup: 65534
+      containers:
+        - name: json-exporter
+          image: quay.io/prometheuscommunity/json-exporter:v0.8.0
+          args:
+            - --config.file=/etc/json-exporter/config.yaml
+          ports:
+            - name: metrics
+              containerPort: 7979
+              protocol: TCP
+          readinessProbe:
+            tcpSocket:
+              port: metrics
+          livenessProbe:
+            tcpSocket:
+              port: metrics
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          volumeMounts:
+            - name: config
+              mountPath: /etc/json-exporter
+              readOnly: true
+            - name: api
+              mountPath: /etc/opnsense-api
+              readOnly: true
+          resources:
+            requests:
+              cpu: 10m
+              memory: 32Mi
+            limits:
+              cpu: 200m
+              memory: 128Mi
+      volumes:
+        - name: config
+          configMap:
+            name: opnsense-json-exporter
+        - name: api
+          secret:
+            secretName: opnsense-api
+            defaultMode: 0440

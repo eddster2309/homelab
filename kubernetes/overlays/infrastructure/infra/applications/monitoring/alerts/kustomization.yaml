@@ -1,0 +1,23 @@
+resources:
+  - internet-connectivity.yaml
+  - dsl-line.yaml
+  - web-services-down.yaml
+  - cnpg-health.yaml
+  - longhorn-health.yaml
+  - netflow-pipeline.yaml
+  - host-certs.yaml
+  - vault-snapshot.yaml
+  - vault.yaml
+  - wazuh.yaml
+  - vm-identity.yaml
+  - disk-health.yaml
+  - freeipa.yaml
+  - certificates.yaml
+  - host-metrics.yaml
+  - capigw.yaml
+  - bgp.yaml
+  - opnsense.yaml
+  - capi-storage.yaml
+  - etcd-backup.yaml
+  - kamaji-etcd.yaml
+  - capi-clusters.yaml

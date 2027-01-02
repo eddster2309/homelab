@@ -1,0 +1,10 @@
+---
+apiVersion: notification.toolkit.fluxcd.io/v1
+kind: Provider
+metadata:
+  name: notify-from-dragonfly-operator
+  namespace: flux-system
+spec:
+  type: generic
+  # /hook/<sha256(receiver token + receiver name + namespace)>
+  address: http://webhook-receiver.flux-system.svc.cluster.local/hook/14312a331921ddc9365f1353e1e3122e432a2ad2e656d250544d1b8ce75c6ad1

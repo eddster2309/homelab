@@ -1,0 +1,83 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: opnsense-exporter
+  labels:
+    app: opnsense-exporter
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: opnsense-exporter
+  template:
+    metadata:
+      labels:
+        app: opnsense-exporter
+      annotations:
+        reloader.stakater.com/auto: "true"
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65534
+        runAsGroup: 65534
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: opnsense-exporter
+          image: ghcr.io/athennamind/opnsense-exporter:0.0.23
+          args:
+            - --opnsense.protocol=https
+            - --opnsense.address=REDACTED_IP
+            # Self-signed certificate; netbox-sync and netflowui skip the check too
+            - --opnsense.insecure
+            - --exporter.instance-label=jack-cbr-fw01
+            - --web.listen-address=:8080
+            # Not in use here
+            - --exporter.disable-carp
+            - --exporter.disable-ipsec
+            - --exporter.disable-openvpn
+            - --exporter.disable-kea-dhcpv4
+            - --exporter.disable-kea-dhcpv6
+            - --exporter.disable-temperature
+            # One series per client, with labels that change
+            - --exporter.disable-arp-table
+            # Would need the privilege to edit cron jobs or to update and reboot the firewall
+            - --exporter.disable-cron-table
+            - --exporter.disable-firmware
+            # The services collector can't be disabled. The user lacks its privilege, which would allow stopping
+            # services, so the log has an error about api/core/service/search every minute.
+          ports:
+            - name: metrics
+              containerPort: 8080
+              protocol: TCP
+          env:
+            - name: OPNSENSE_EXPORTER_OPS_API_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: opnsense-api
+                  key: key
+            - name: OPNSENSE_EXPORTER_OPS_API_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: opnsense-api
+                  key: secret
+          # Not /metrics: every request there calls the firewall's API
+          readinessProbe:
+            tcpSocket:
+              port: metrics
+          livenessProbe:
+            tcpSocket:
+              port: metrics
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          resources:
+            requests:
+              cpu: 10m
+              memory: 32Mi
+            limits:
+              cpu: 200m
+              memory: 128Mi

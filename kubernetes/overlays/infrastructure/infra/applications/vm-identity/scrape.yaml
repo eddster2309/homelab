@@ -1,0 +1,12 @@
+# The alerts on these metrics are in monitoring/alerts/vm-identity.yaml.
+apiVersion: operator.victoriametrics.com/v1beta1
+kind: VMPodScrape
+metadata:
+  name: vm-identity
+spec:
+  selector:
+    matchLabels:
+      app: vm-identity
+  podMetricsEndpoints:
+    - port: status
+      path: /metrics

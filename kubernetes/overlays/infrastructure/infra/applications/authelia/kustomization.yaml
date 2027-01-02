@@ -1,0 +1,57 @@
+namespace: authelia
+resources:
+  - ../../../../../bases/authelia
+  - database/
+  - secrets/
+  # - network-policies/
+components:
+  - ../../../../../components/ca-certs/
+  # - ../../../../../components/network-policies/
+  - ../../../../../components/cnpg-barman-backup
+  - ../../../../../components/dragonfly-metrics
+patches:
+  - target:
+      kind: HelmRelease
+    path: authelia-patch.yaml
+  - target:
+      kind: ScheduledBackup
+      name: cnpg-nightly-backup
+    patch: |
+      - op: replace
+        path: /spec/cluster/name
+        value: authelia-db
+  - target:
+      kind: RoleBinding
+      name: cnpg-backup-s3-reader
+    patch: |
+      - op: replace
+        path: /subjects/0/name
+        value: authelia-db
+  - target:
+      kind: SecretStore
+      name: k8s-store
+    patch: |
+      - op: add
+        path: /spec/provider/kubernetes/remoteNamespace
+        value: authelia
+  - target:
+      kind: Cluster
+      name: authelia-db
+    patch: |
+      # A major upgrade restarts the WAL timeline, so each one needs its own archive.
+      - op: add
+        path: /spec/plugins/0/parameters/serverName
+        value: authelia-db-pg18
+
+configMapGenerator:
+  - name: ldap-config
+    files:
+      - config/config.ldap.yaml
+  - name: oidc-config
+    files:
+      - config/config.oidc.yaml
+  - name: acl-config
+    files:
+      - config/config.acl.yaml
+generatorOptions:
+  disableNameSuffixHash: true

@@ -1,0 +1,107 @@
+# https://log.internal: log and metric push with a client certificate from one of two
+# CAs in Vault (garage: vault/terraform/configure/{host,vm}_ca.tf):
+#
+#   host-ca.crt -- the servers in garage's hosts.yml
+#   vm-ca.crt   -- any VM cloned from a template, which gets one by itself (vm-identity).
+#                  Coder users and CI jobs are root in theirs, so this only says "a VM of
+#                  ours". Never let a route trust vm-ca.crt where that isn't enough.
+#
+# Any of them may write any series in the homelab tenant, also in another host's name.
+#
+# Traefik can't tell whether a certificate was revoked, so it asks revocation-check
+# (../../vm-identity/revocation-check.yaml) about each request.
+#
+# Its backend is vmauth.yaml, and it takes only the paths below.
+# Don't add the IPA CA: any certificate IPA has issued would then do.
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: log-core
+spec:
+  secretName: log-core-tls
+  dnsNames:
+    - log.internal
+  privateKey:
+    # The only type IPA's ACME profile accepts.
+    algorithm: RSA
+    size: 2048
+    rotationPolicy: Always
+  issuerRef:
+    kind: ClusterIssuer
+    name: ipa-acme
+---
+# Selected by SNI. A request whose Host belongs to other TLS options than its SNI gets a
+# 421, so neither name can be used to reach the other without the right certificate.
+apiVersion: traefik.io/v1alpha1
+kind: TLSOption
+metadata:
+  name: host-cert
+spec:
+  clientAuth:
+    secretNames:
+      - host-ca
+      - vm-ca
+    clientAuthType: RequireAndVerifyClientCert
+  # The rest is the same as the default options in traefik-patch.yaml.
+  minVersion: VersionTLS12
+  cipherSuites:
+    - TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384
+    - TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384
+    - TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256
+    - TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256
+    - TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256
+    - TLS_ECDHE_RSA_WITH_CHACHA20_POLY1305_SHA256
+---
+# The client's certificate from the TLS handshake, in the header X-Forwarded-Tls-Client-Cert.
+# Replaces one that the client sent.
+apiVersion: traefik.io/v1alpha1
+kind: Middleware
+metadata:
+  name: client-cert
+spec:
+  passTLSClientCert:
+    pem: true
+---
+# After client-cert. Any answer but a 2xx goes to the client, and a 500 if there is none.
+apiVersion: traefik.io/v1alpha1
+kind: Middleware
+metadata:
+  name: revocation-check
+spec:
+  forwardAuth:
+    address: http://revocation-check.vm-identity.svc.cluster.local:8081/
+    # With false, Traefik drops the certificate's header again, and refuses everybody.
+    trustForwardHeader: true
+    authRequestHeaders:
+      - X-Forwarded-Tls-Client-Cert
+    maxResponseBodySize: 1024
+---
+apiVersion: traefik.io/v1alpha1
+kind: IngressRoute
+metadata:
+  name: log-core
+  annotations:
+    # external-dns only makes a record for an IngressRoute that names its target. Since
+    # v0.22 it ignores the older external-dns.alpha.kubernetes.io/ annotations.
+    external-dns.kubernetes.io/hostname: log.internal
+    external-dns.kubernetes.io/target: "REDACTED_IP"
+spec:
+  entryPoints:
+    - websecure
+    # edge01's tunnel only reaches this one. Its HAProxy has no SNI route for this
+    # host, so joining the entrypoint doesn't publish it.
+    - websecure-pub
+  routes:
+    # The last one is for scripts that send metrics as text, such as the NAS's backup job.
+    - kind: Rule
+      match: Host(`log.internal`) && (Path(`/loki/api/v1/push`) || Path(`/insert/0/prometheus/api/v1/write`) || Path(`/insert/0/prometheus/api/v1/import/prometheus`))
+      middlewares:
+        - name: client-cert
+        - name: revocation-check
+      services:
+        - name: vmauth-ingest
+          port: 8427
+  tls:
+    secretName: log-core-tls
+    options:
+      name: host-cert

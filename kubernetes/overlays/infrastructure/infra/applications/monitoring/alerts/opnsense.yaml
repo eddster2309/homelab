@@ -1,0 +1,35 @@
+# The firewall, from opnsense-exporter (exporters/opnsense).
+apiVersion: operator.victoriametrics.com/v1beta1
+kind: VMRule
+metadata:
+  name: opnsense
+spec:
+  groups:
+    - name: opnsense
+      rules:
+        - alert: OPNsenseStateTableFull
+          expr: opnsense_pf_states_current / opnsense_pf_states_limit > 0.8
+          for: 5m
+          labels:
+            severity: warning
+          annotations:
+            summary: "The firewall's state table is {{ $value | humanizePercentage }} full"
+            description: "New connections are dropped when it is full. Look for one source with many states in Firewall > Diagnostics > Sessions, or raise Firewall > Settings > Advanced > Firewall Maximum States."
+        # A working tunnel makes a new handshake about every 2 minutes. Only the peers that are always on.
+        - alert: OPNsenseWireGuardHandshakeOld
+          expr: time() - opnsense_wireguard_peer_last_handshake_seconds{peer_name=~"NewEdgeProxy|ASHER_CBR|ASHER_MEL"} > 600
+          for: 1m
+          labels:
+            severity: warning
+          annotations:
+            summary: "No WireGuard handshake with {{ $labels.peer_name }} for {{ $value | humanizeDuration }}"
+            description: "NewEdgeProxy is edge01, and the published services are down without it. Check that the other end is up and VPN > WireGuard > Status on OPNsense. See https://wiki.0b.au/network/bgp."
+        # 0 when the API doesn't answer, absent when the exporter is gone.
+        - alert: OPNsenseMetricsMissing
+          expr: absent(opnsense_up == 1)
+          for: 15m
+          labels:
+            severity: warning
+          annotations:
+            summary: "No metrics from OPNsense's API"
+            description: "The alerts about the state table and WireGuard are blind. Check `kubectl -n monitoring logs deploy/opnsense-exporter` and the user metrics on OPNsense. An error about api/core/service/search is normal."

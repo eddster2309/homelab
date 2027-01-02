@@ -1,0 +1,11 @@
+# Applied into every virtual cluster by its <name>-tenant Flux Kustomization
+# (../resourceset.yaml), which fills in the ${...} values. Not part of the main cluster.
+#
+# Flux applies the Namespace first, on its own. The rest fails until Cilium and
+# cert-manager have brought their CRDs, and is retried every minute.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - namespace.yaml
+  - bgp.yaml
+  - cluster-ca-issuer.yaml

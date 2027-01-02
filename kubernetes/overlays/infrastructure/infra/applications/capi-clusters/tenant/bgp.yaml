@@ -1,0 +1,65 @@
+# LoadBalancer addresses of this cluster: its own /28, announced from AS 65030 to the
+# cluster's gateway, capigw01 (AS 65040, garage: capigw/), which passes them on to OPNsense.
+# It takes only addresses from that /28. As on the main cluster (applications/cilium-bgp),
+# a service without the label lb=bgp gets no address.
+---
+apiVersion: cilium.io/v2
+kind: CiliumLoadBalancerIPPool
+metadata:
+  name: bgp-services
+spec:
+  blocks:
+    - start: "${lb_start}"
+      stop: "${lb_stop}"
+  serviceSelector:
+    matchLabels:
+      lb: bgp
+---
+apiVersion: cilium.io/v2
+kind: CiliumBGPClusterConfig
+metadata:
+  name: capigw
+spec:
+  bgpInstances:
+    - name: main
+      localASN: 65030
+      peers:
+        - name: capigw
+          peerASN: 65040
+          peerAddress: "${gateway}"
+          peerConfigRef:
+            name: capigw
+---
+apiVersion: cilium.io/v2
+kind: CiliumBGPPeerConfig
+metadata:
+  name: capigw
+spec:
+  # capigw01 sets no timers for these peers, so these are what count: a dead node leaves
+  # the route after 9s.
+  timers:
+    connectRetryTimeSeconds: 5
+    holdTimeSeconds: 9
+    keepAliveTimeSeconds: 3
+  families:
+    - afi: ipv4
+      safi: unicast
+      advertisements:
+        matchLabels:
+          advertise: bgp-services
+---
+apiVersion: cilium.io/v2
+kind: CiliumBGPAdvertisement
+metadata:
+  name: bgp-services
+  labels:
+    advertise: bgp-services
+spec:
+  advertisements:
+    - advertisementType: Service
+      service:
+        addresses:
+          - LoadBalancerIP
+      selector:
+        matchLabels:
+          lb: bgp

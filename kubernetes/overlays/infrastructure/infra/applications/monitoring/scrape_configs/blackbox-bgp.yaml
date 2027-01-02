@@ -1,0 +1,33 @@
+# Addresses that OPNsense learns over BGP: whether the service behind them answers. No `kind`
+# label, so certificates.yaml also warns before the LDAPS certificate expires.
+apiVersion: operator.victoriametrics.com/v1beta1
+kind: VMStaticScrape
+metadata:
+  name: blackbox-bgp
+spec:
+  jobName: blackbox-bgp
+  targetEndpoints:
+    - path: /probe
+      targets:
+        - REDACTED_IP
+      params:
+        module: [dns]
+      relabelConfigs:
+        - sourceLabels: [__address__]
+          targetLabel: __param_target
+        - sourceLabels: [__param_target]
+          targetLabel: instance
+        - targetLabel: __address__
+          replacement: blackbox-exporter-prometheus-blackbox-exporter.monitoring.svc.cluster.local:9115
+    - path: /probe
+      targets:
+        - REDACTED_IP:636
+      params:
+        module: [tcp_tls]
+      relabelConfigs:
+        - sourceLabels: [__address__]
+          targetLabel: __param_target
+        - sourceLabels: [__param_target]
+          targetLabel: instance
+        - targetLabel: __address__
+          replacement: blackbox-exporter-prometheus-blackbox-exporter.monitoring.svc.cluster.local:9115

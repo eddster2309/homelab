@@ -1,0 +1,75 @@
+apiVersion: helm.toolkit.fluxcd.io/v2
+kind: HelmRelease
+metadata:
+  name: longhorn
+  namespace: longhorn
+spec:
+  # A Longhorn upgrade rolls the manager DaemonSet, CSI and instance managers
+  # and routinely outlasts Helm's 5m default. Longhorn can never be rolled
+  # back: once a newer manager has run, older managers refuse to start
+  # ("downgrading ... is not supported"). So: long timeout, and no rollback
+  # remediation — a failed upgrade stays failed for a human to look at.
+  timeout: 30m
+  upgrade:
+    remediation:
+      retries: 0
+      remediateLastFailure: false
+  chart:
+    spec:
+      chart: longhorn
+      version: "1.13.1"
+      sourceRef:
+        kind: HelmRepository
+        name: longhorn
+        namespace: flux-system
+  values:
+    defaultSettings:
+      # guaranteedInstanceManagerCPU is left at the chart default (12% of node
+      # CPU, 1.44 cores here). An earlier guaranteedInstanceManagerCpu: 6 had
+      # the wrong case and was silently ignored.
+      # Rebalance replica counts after rebuilds pile them onto one node.
+      # best-effort data locality keeps 1-replica volumes local.
+      replicaAutoBalance: least-effort
+      # Without this a filesystem trim can't free blocks held in snapshots, and
+      # the nightly backup snapshot pins every block ever written (gitlab-db-3:
+      # 6.4G of data, 45G actual). Pairs with the filesystem-trim RecurringJob.
+      removeSnapshotsDuringFilesystemTrim: true
+      # Default 5 let the node-2 drain (2026-11-03) run enough rebuilds at once
+      # to put instance-manager on node-3 at 3 cores and the node at 98% CPU.
+      concurrentReplicaRebuildPerNodeLimit: 2
+      # longhorn-single (CNPG) volumes always hold their last replica, so the
+      # default block-if-contains-last-replica would hang every drain. Draining
+      # stops the replica once CNPG's pod is evicted; it resumes when the node
+      # returns. Promote the primary off a node before draining it.
+      nodeDrainPolicy: allow-if-replica-is-stopped
+      # Replicas a node loses track of during an outage stay on its disk as
+      # orphans. The 2026-11-03 node-3 overload left 38 of them (~200G) after
+      # Longhorn rebuilt those replicas elsewhere. Longhorn never auto-deletes
+      # orphans on a failed or unknown node, so a down node keeps its data.
+      orphanResourceAutoDeletion: replica-data;instance
+    networkPolicies:
+      # restrictInternalTraffic (chart default true, even with enabled: false)
+      # limits longhorn-manager ingress to Longhorn's own pods, which silently
+      # dropped vmagent's scrapes from 2026-08-28. 9500 is also the
+      # unauthenticated REST API, so allow vmagent pods only.
+      metricsScrapeSources:
+      - namespaceSelector:
+          matchLabels:
+            kubernetes.io/metadata.name: monitoring
+        podSelector:
+          matchLabels:
+            app.kubernetes.io/name: vmagent
+    defaultBackupStore:
+      # versitygw. The region has to match VGW_REGION, and the bucket is owned
+      # by a dedicated versitygw IAM user rather than the gateway root account.
+      backupTarget: s3://longhorn-backup@us-east-1/
+      backupTargetCredentialSecret: s3-secret
+    ingress:
+      enabled: true
+      host: longhorn.0b.au
+      ingressClassName: traefik
+      annotations:
+        traefik.ingress.kubernetes.io/router.middlewares: traefik-authelia@kubernetescrd
+    metrics:
+      serviceMonitor:
+        enabled: true

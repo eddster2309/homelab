@@ -1,0 +1,144 @@
+// Metrics of one virtual cluster: CPU, memory, network and volumes. Read from the kubelets through its API server, by
+// the same Alloy as the logs, so this needs nothing in the cluster and no way in to its workers.
+//
+// They go to tenant 2 of VictoriaMetrics, with the cluster's name in "cluster". Apart from the main cluster's, which
+// have no such label: a full volume in here would otherwise set off the alerts for the main cluster.
+
+local.file "kubeconfig" {
+	filename  = "/etc/kubeconfig/value"
+	is_secret = true
+}
+
+discovery.kubernetes "nodes" {
+	role            = "node"
+	kubeconfig_file = "/etc/kubeconfig/value"
+}
+
+discovery.relabel "nodes" {
+	targets = discovery.kubernetes.nodes.targets
+
+	// Not to the worker itself: the API server passes it on.
+	rule {
+		target_label = "__address__"
+		replacement  = string.trim_prefix(encoding.from_yaml(convert.nonsensitive(local.file.kubeconfig.content))["clusters"][0]["cluster"]["server"], "https://")
+	}
+
+	rule {
+		source_labels = ["__meta_kubernetes_node_name"]
+		target_label  = "instance"
+	}
+
+	rule {
+		source_labels = ["__meta_kubernetes_node_name"]
+		target_label  = "node"
+	}
+}
+
+discovery.relabel "cadvisor" {
+	targets = discovery.relabel.nodes.output
+
+	rule {
+		target_label = "job"
+		replacement  = "cadvisor"
+	}
+
+	rule {
+		source_labels = ["node"]
+		target_label  = "__metrics_path__"
+		replacement   = "/api/v1/nodes/$1/proxy/metrics/cadvisor"
+	}
+}
+
+discovery.relabel "kubelet" {
+	targets = discovery.relabel.nodes.output
+
+	rule {
+		target_label = "job"
+		replacement  = "kubelet"
+	}
+
+	rule {
+		source_labels = ["node"]
+		target_label  = "__metrics_path__"
+		replacement   = "/api/v1/nodes/$1/proxy/metrics"
+	}
+}
+
+prometheus.scrape "kubelets" {
+	targets         = array.concat(discovery.relabel.cadvisor.output, discovery.relabel.kubelet.output)
+	scheme          = "https"
+	scrape_interval = "60s"
+	scrape_timeout  = "30s"
+	// A worker that sends far more than it should is left out, rather than filling the store.
+	sample_limit = 50000
+	forward_to   = [prometheus.relabel.keep.receiver]
+
+	// This component can't read a kubeconfig. from_base64 gives bytes, and trim_space makes text of them.
+	tls_config {
+		ca_pem   = string.trim_space(encoding.from_base64(encoding.from_yaml(convert.nonsensitive(local.file.kubeconfig.content))["clusters"][0]["cluster"]["certificate-authority-data"]))
+		cert_pem = string.trim_space(encoding.from_base64(encoding.from_yaml(convert.nonsensitive(local.file.kubeconfig.content))["users"][0]["user"]["client-certificate-data"]))
+		key_pem  = string.trim_space(encoding.from_base64(encoding.from_yaml(convert.nonsensitive(local.file.kubeconfig.content))["users"][0]["user"]["client-key-data"]))
+	}
+}
+
+prometheus.relabel "keep" {
+	forward_to = [prometheus.relabel.cluster.receiver]
+
+	rule {
+		source_labels = ["__name__"]
+		regex         = "up|machine_(cpu_cores|memory_bytes)|container_(cpu_usage_seconds_total|cpu_cfs_(throttled_)?periods_total|memory_working_set_bytes|oom_events_total|fs_(usage|limit)_bytes|network_(receive|transmit)_bytes_total)|kubelet_volume_stats_(capacity_bytes|used_bytes|available_bytes|inodes|inodes_used)"
+		action        = "keep"
+	}
+	// id="/" is the whole worker. Otherwise only containers, as their pod's sum would count twice. Network is per pod.
+	rule {
+		source_labels = ["__name__", "id", "container"]
+		regex         = "container_(cpu|memory|oom).+;/.+;"
+		action        = "drop"
+	}
+	// Not the many interfaces that Cilium makes on a worker.
+	rule {
+		source_labels = ["__name__", "interface"]
+		regex         = "container_network_.+;(lo|lxc.*|cilium.*)"
+		action        = "drop"
+	}
+	// A pod on the worker's own network reports all of the worker's traffic as its own.
+	rule {
+		source_labels = ["__name__", "interface", "id"]
+		regex         = "container_network_.+;en.+;/.+"
+		action        = "drop"
+	}
+	// Of the disks only the worker's root, which is on LVM. Volumes have the kubelet_volume_stats metrics.
+	rule {
+		source_labels = ["__name__", "device"]
+		regex         = "container_fs_.+;(/run.*|/tmp|/dev/(shm|sd.*|vd.*))"
+		action        = "drop"
+	}
+	// New with every restart, and nobody asks for them.
+	rule {
+		source_labels = ["id"]
+		regex         = "/.+"
+		target_label  = "id"
+		replacement   = ""
+	}
+
+	rule {
+		regex  = "name|image"
+		action = "labeldrop"
+	}
+}
+
+// Set here and not as an external label, which a label of the same name from a worker would win over.
+prometheus.relabel "cluster" {
+	forward_to = [prometheus.remote_write.victoriametrics.receiver]
+
+	rule {
+		target_label = "cluster"
+		replacement  = sys.env("CLUSTER")
+	}
+}
+
+prometheus.remote_write "victoriametrics" {
+	endpoint {
+		url = "http://vminsert-vicmetrics-victoria-metrics-k8s-stack.monitoring.svc.cluster.local:8480/insert/2/prometheus/api/v1/write"
+	}
+}

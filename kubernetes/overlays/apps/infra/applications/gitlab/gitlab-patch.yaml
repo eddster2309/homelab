@@ -1,0 +1,476 @@
+apiVersion: helm.toolkit.fluxcd.io/v2
+kind: HelmRelease
+metadata:
+  name: gitlab
+  namespace: gitlab
+spec:
+  chart:
+    spec:
+      chart: gitlab
+      version: "10.7.0"
+      # Lets Renovate resolve the pinned version; must match the base.
+      sourceRef:
+        kind: HelmRepository
+        name: gitlab
+        namespace: flux-system
+  postRenderers:
+    - kustomize:
+        patches:
+          - target:
+              kind: HorizontalPodAutoscaler
+            patch: |
+              $patch: delete
+              apiVersion: autoscaling/v2
+              kind: HorizontalPodAutoscaler
+              metadata:
+                name: unused
+          # An upgrade pulls ~GB images, waits on the migrations job (whose CA
+          # init took 8min on a busy node) and then boots Rails. The 10min default
+          # marked sidekiq Failed mid-rollout and Helm rolled 10.5.4 back. The chart
+          # has no knob for this.
+          - target:
+              kind: Deployment
+            patch: |
+              - op: add
+                path: /spec/progressDeadlineSeconds
+                value: 2700
+          # With the HPA deleted above, the chart renders no spec.replicas, so the
+          # Deployments kept the 2 replicas the old HPA left (min/maxReplicas don't
+          # apply). Pin them here.
+          - target:
+              kind: Deployment
+              name: gitlab-(webservice-default|sidekiq-all-in-1-v2)
+            patch: |
+              - op: add
+                path: /spec/replicas
+                value: 1
+  # Above the 45min rollout deadline, so Helm waits for it rather than timing out first.
+  timeout: 50m
+  # Chart 10.6.5's openbao subchart schema $refs kubernetes-json-schema over
+  # HTTP, which Helm's validator refuses ("external schema $ref resolution is
+  # not supported"). Drop once the upstream schema is self-contained.
+  install:
+    disableSchemaValidation: true
+  upgrade:
+    disableSchemaValidation: true
+  values:
+    registry:
+      enabled: true
+      storage:
+        secret: registry-storage-config
+        key: config
+        redirect:
+          disable: true
+      ingress:
+        proxyBodySize: 8196m
+    gitlab-runner:
+      # Chart 10.7.0's runner subchart ships 19.6.2; 19.7.0 is the newest 19.7.x.
+      image:
+        registry: registry.gitlab.com
+        repository: gitlab-org/gitlab-runner
+        tag: alpine-v19.7.0
+      certsSecretName: ipa-ca
+      volumes:
+        - name: ca-bundle
+          configMap:
+            name: ipa-ca
+      volumeMounts:
+        - name: ca-bundle
+          mountPath: /etc/ssl/certs/ca-certificates.crt
+          subPath: ca-certificates.crt
+          readOnly: false
+      runners:
+        tags: "jack-cbr,gitlab--duo"
+        # Once a runner has a tag_list, GitLab stops forcing run_untagged and
+        # honours the registration flag, which defaults to false. Without this
+        # every existing untagged pipeline would stop being picked up.
+        runUntagged: true
+        # Projected at /secrets; the chart entrypoint turns accesskey/secretkey
+        # into CACHE_S3_ACCESS_KEY/CACHE_S3_SECRET_KEY for the cache below.
+        cache:
+          secretName: gitlab-runner-cache
+        config: |
+          [[runners]]
+            # Download cache (cache.0b.au) for every job: these variables cover Go,
+            # pip/uv and npm/yarn, and are what the basics docker-build component passes
+            # to BuildKit as build-args. pre_build_script below covers apt/apk/dnf, cargo
+            # and Terraform. A job or project sets DLCACHE=off to opt out.
+            environment = [
+              "HARBOR_HOST=harbor.0b.au",
+              "DLCACHE_URL=https://cache.0b.au",
+              "GOPROXY=https://cache.0b.au/golang,direct",
+              "GOSUMDB=sum.golang.org https://cache.0b.au/sum.golang.org",
+              "GOPRIVATE=git.0b.au",
+              "PIP_INDEX_URL=https://cache.0b.au/pypi/",
+              "UV_DEFAULT_INDEX=https://cache.0b.au/pypi/",
+              "npm_config_registry=https://cache.0b.au/npm/",
+              "YARN_NPM_REGISTRY_SERVER=https://cache.0b.au/npm/",
+            ]
+            pre_build_script = '''
+            # dlcache: point package managers at the download cache (https://cache.0b.au).
+            # Opt out per job or project with the variable DLCACHE=off. Never fails a job.
+            # KEEP IN SYNC with the copy in the other runner config: gitlab/gitlab-patch.yaml
+            # and gitlab-runner-fleeting/gitlab-runner-fleeting-patch.yaml.
+            dlcache_setup() {
+              if [ "${DLCACHE:-}" = "off" ]; then
+                unset DLCACHE_URL GOPROXY GOSUMDB GOPRIVATE PIP_INDEX_URL UV_DEFAULT_INDEX npm_config_registry YARN_NPM_REGISTRY_SERVER
+                echo "dlcache: off"
+                return 0
+              fi
+              [ -n "${DLCACHE_URL:-}" ] || return 0
+              dlc_done="env"
+              # OS package sources: only as root; images running as another user keep theirs
+              if [ "$(id -u 2>/dev/null)" = "0" ]; then
+                # apt: /debian and /debian-security are cache aliases with the same paths
+                for f in /etc/apt/sources.list /etc/apt/sources.list.d/*.list /etc/apt/sources.list.d/*.sources; do
+                  if [ -f "$f" ] && grep -qE 'https?://(deb|security)\.debian\.org/' "$f"; then
+                    sed -i -E "s#https?://(deb|security)\.debian\.org/#$DLCACHE_URL/#g" "$f" && dlc_apt=1
+                  fi
+                done
+                if [ -n "${dlc_apt:-}" ]; then
+                  # -slim images have no CA bundle; apt still checks the InRelease signatures
+                  if [ ! -s /etc/ssl/certs/ca-certificates.crt ]; then
+                    echo "Acquire::https::${DLCACHE_URL#https://}::Verify-Peer \"false\";" > /etc/apt/apt.conf.d/99dlcache
+                  fi
+                  dlc_done="$dlc_done apt"
+                fi
+                # apk: /alpine alias
+                if [ -f /etc/apk/repositories ] && grep -qE 'https?://dl-cdn\.alpinelinux\.org/' /etc/apk/repositories; then
+                  sed -i -E "s#https?://dl-cdn\.alpinelinux\.org/#$DLCACHE_URL/#g" /etc/apk/repositories && dlc_done="$dlc_done apk"
+                fi
+                # dnf: the stock repo files carry the right path as a commented baseurl
+                for f in /etc/yum.repos.d/fedora.repo /etc/yum.repos.d/fedora-updates.repo; do
+                  if [ -f "$f" ] && grep -q '^metalink=' "$f"; then
+                    sed -i -e 's/^metalink=/#metalink=/' -e "s#^\#baseurl=http://download.example/pub/fedora/linux#baseurl=$DLCACHE_URL/fedora#" "$f" && dlc_dnf=1
+                  fi
+                done
+                [ -n "${dlc_dnf:-}" ] && dlc_done="$dlc_done dnf"
+              fi
+              # cargo: source replacement for crates.io, unless the image already has one
+              dlc_cargo="${CARGO_HOME:-$HOME/.cargo}"
+              if command -v cargo >/dev/null 2>&1 && ! grep -qs '^\[source\.crates-io\]' "$dlc_cargo/config.toml"; then
+                mkdir -p "$dlc_cargo" && printf '\n[source.crates-io]\nreplace-with = "dlcache"\n[source.dlcache]\nregistry = "sparse+%s/cargo/"\n' "$DLCACHE_URL" >> "$dlc_cargo/config.toml" && dlc_done="$dlc_done cargo"
+              fi
+              # Terraform/OpenTofu: provider registries through the cache, unless configured
+              if [ -z "${TF_CLI_CONFIG_FILE:-}" ] && [ ! -e "$HOME/.terraformrc" ] && { command -v terraform || command -v tofu; } >/dev/null 2>&1; then
+                printf 'host "registry.terraform.io" {\n  services = { "providers.v1" = "%s/terraform/v1/providers/" }\n}\nhost "registry.opentofu.org" {\n  services = { "providers.v1" = "%s/opentofu/v1/providers/" }\n}\n' "$DLCACHE_URL" "$DLCACHE_URL" > /tmp/dlcache.tfrc && export TF_CLI_CONFIG_FILE=/tmp/dlcache.tfrc && dlc_done="$dlc_done terraform"
+              fi
+              echo "dlcache: $dlc_done"
+            }
+            dlcache_setup || true
+            unset -f dlcache_setup 2>/dev/null || true
+            '''
+            [runners.kubernetes]
+              image = "ubuntu:22.04"
+              privileged = true
+              namespace = "gitlab-ci"
+            # Distributed cache on versitygw. Shared means every runner and
+            # project reads the same bucket, so cache keys must stay distinct.
+            [runners.cache]
+              Type = "s3"
+              Path = "runner"
+              Shared = true
+              [runners.cache.s3]
+                ServerAddress = "s3.0b.au"
+                BucketName = "rke-gitlab-runner-cache"
+                BucketLocation = "us-east-1"
+                Insecure = false
+    gitlab:
+      toolbox:
+        extraEnvFrom:
+          AWS_ACCESS_KEY_ID:
+            secretKeyRef:
+              name: s3-creds
+              key: ACCESS_KEY_ID
+          AWS_SECRET_ACCESS_KEY:
+            secretKeyRef:
+              name: s3-creds
+              key: ACCESS_SECRET_KEY
+        extraEnv:
+          AWS_DEFAULT_REGION: us-east-1
+          # Certificate mounted using global.certificates.customCAs
+          AWS_CA_BUNDLE: "/etc/ssl/certs/ca-certificates.crt"
+        backups:
+          objectStorage:
+            config:
+              secret: object-store-config
+              key: config
+          cron:
+            enabled: true
+            schedule: "@daily"
+            extraArgs: "--s3tool awscli --aws-s3-endpoint-url https://s3.0b.au --skip registry --skip artifacts --skip packages --skip lfs --skip db --maximum-backups 3"
+      gitaly:
+        metrics:
+          serviceMonitor:
+            enabled: true
+      # gitlab-sshd, not OpenSSH: only it can read a PROXY header, which carries
+      # the real client IP through edge01 HAProxy and traefik's gitlab-shell
+      # entrypoint. "use" makes the header optional, so a connection without
+      # one still works.
+      gitlab-shell:
+        sshDaemon: gitlab-sshd
+        config:
+          proxyProtocol: true
+          proxyPolicy: "use"
+      gitlab-exporter:
+        metrics:
+          serviceMonitor:
+            enabled: true
+      sidekiq:
+        concurrency: 5
+        metrics:
+          podMonitor:
+            enabled: true
+        # Replica count is pinned by the postRenderers patch above.
+        minReplicas: 1
+        maxReplicas: 1
+        resources:
+          requests:
+            cpu: 300m
+            memory: 1500Mi
+        # Rails boot takes ~2.5min on an idle node and >8min on a CPU-starved one; the chart default (20s + 3x60s)
+        # kills it before it listens, so it crash-loops on a busy node.
+        livenessProbe:
+          initialDelaySeconds: 900
+      gitlab-pages:
+        ingress:
+          annotations:
+            # *.pages.0b.au is published through edge01
+            traefik.ingress.kubernetes.io/router.entrypoints: websecure,websecure-pub
+      webservice:
+        # Replica count is pinned by the postRenderers patch above.
+        minReplicas: 1
+        maxReplicas: 1
+        # See sidekiq.livenessProbe above.
+        deployment:
+          livenessProbe:
+            initialDelaySeconds: 900
+        ingress:
+          proxyBodySize: 8196m
+          annotations:
+            # git.0b.au is published through edge01
+            traefik.ingress.kubernetes.io/router.entrypoints: websecure,websecure-pub
+        metrics:
+          serviceMonitor:
+            enabled: true
+        workhorse:
+          metrics:
+            enabled: true
+            serviceMonitor:
+              enabled: true
+        # The image sets Rails' config.yjit = false; the env var turns YJIT on at Ruby
+        # start, so puma forks inherit it. Costs ~100-200MB per worker for less CPU
+        # per request; workerMaxMemory below leaves room for that.
+        extraEnv:
+          RUBY_YJIT_ENABLE: "1"
+        # `workerProcesses` lives here, not under `puma` (previous override was a no-op).
+        workerProcesses: 2
+        puma:
+          threads:
+            min: 1
+            max: 2
+          # Recycle puma workers whose RSS passes this so memory can't grow unbounded.
+          # RSS includes ~1GB shared copy-on-write with the puma master, and a fresh
+          # worker is already ~1.5GB. At 1200 every worker was killed on its first
+          # watchdog check (~every 6min), so pages always hit a cold worker (5s+).
+          disableWorkerKiller: false
+          workerMaxMemory: 2400
+        trusted_proxies:
+          - "REDACTED_IP/16"
+    global:
+      gatewayApi:
+        enabled: false
+        configureCertmanager: false
+        installEnvoy: false
+      redis:
+        host: gitlab-dragonfly.gitlab.svc.cluster.local
+        auth:
+          enabled: false
+      monitoring:
+        enabled: true
+      edition: ee
+      registry:
+        storage:
+          secret: registry-storage-config
+          key: config
+          redirect:
+            disable: true
+      shell:
+        port: 222
+      hosts:
+        domain: example.com
+        gitlab:
+          name: git.0b.au
+          https: true
+        registry:
+          name: registry.git.0b.au
+          https: true
+        ssh: git.0b.au
+        kas:
+          name: kas.git.0b.au
+          https: true
+        # GitLab Secrets Manager backend. Internal only (no websecure-pub): Rails
+        # and runners reach it here, served by Traefik's *.git.0b.au default cert.
+        openbao:
+          name: openbao.git.0b.au
+          https: true
+      kas:
+        enabled: true
+      ingress:
+        enabled: true
+        class: "traefik"
+        configureCertmanager: false
+        proxyBodySize: 8192m
+      certificates:
+        customCAs:
+          - configMap: ipa-ca
+      # Secrets Manager (licensed via the secrets_manager add-on). The unseal key
+      # and Rails auth token are generated by the shared-secrets job
+      # (gitlab-openbao-unseal, gitlab-openbao-audit-secret); losing the unseal
+      # secret makes every stored secret unrecoverable.
+      openbao:
+        enabled: true
+        psql:
+          host: gitlab-db-rw
+          database: openbao
+          username: openbao
+          password:
+            secret: openbao-db
+            key: password
+      extraEnv:
+        # Keep GitLab off customers.gitlab.com: the Duo usage-quota check (every page
+        # view) and the credits dashboard (sends the whole license) both go there.
+        # .invalid never resolves, so the calls fail fast; the quota check treats
+        # errors as allowed, so Duo keeps working. The credits page cannot work
+        # with this license anyway.
+        CUSTOMER_PORTAL_URL: https://customers.invalid
+      psql:
+        host: gitlab-db-rw
+        password:
+          secret: gitlab-db-app
+          key: password
+        username: app
+        database: app
+      appConfig:
+        enableUsagePing: false
+        defaultTheme: 2
+        defaultColorMode: 2
+        omniauth:
+          enabled: true
+          autoSignInWithProvider: "openid_connect"
+          allowSingleSignOn: ["openid_connect"]
+          blockAutoCreatedUsers: false
+          autoLinkUser: ["openid_connect"]
+          syncProfileAttributes: ["name", "email"]
+          syncProfileFromProvider: ["openid_connect"]
+          allowBypassTwoFactor: true
+          providers:
+            - secret: gitlab-oauth-secret
+              key: config
+        lfs:
+          enabled: true
+          bucket: rke-gitlab-lfs
+          connection:
+            secret: object-store-config
+            key: config
+        artifacts:
+          enabled: true
+          bucket: rke-gitlab-artifacts
+          proxy_download: true
+          connection:
+            secret: object-store-config
+            key: config
+        uploads:
+          enabled: true
+          bucket: rke-gitlab-uploads
+          connection:
+            secret: object-store-config
+            key: config
+        packages:
+          enabled: true
+          bucket: rke-gitlab-packages
+          connection:
+            secret: object-store-config
+            key: config
+        backups:
+          bucket: rke-gitlab-backups
+          tmpBucket: rke-gitlab-tmp
+        terraformState:
+          enabled: true
+          bucket: rke-gitlab-tf-state
+          connection:
+            secret: object-store-config
+            key: config
+        ciSecureFiles:
+          enabled: true
+          bucket: rke-gitlab-ci-secure-files
+          connection:
+            secret: object-store-config
+            key: config
+        dependencyProxy:
+          enabled: true
+          bucket: rke-gitlab-dependency-proxy
+          connection:
+            secret: object-store-config
+            key: config
+      minio:
+        enabled: false
+      email:
+        display_name: "Eddster GitLab"
+        from: "noreply@0b.au"
+        reply_to: "support@example.com"
+      smtp:
+        enabled: true
+        address: "smtp.example.com"
+        tls: true
+        port: 465
+        authenication: "plain"
+        user_name: rke-eddster-gitlab
+        password:
+          secret: smtp-secret
+          key: secret
+      pages:
+        enabled: true
+        accessControl: true
+        host: pages.0b.au
+        objectStore:
+          enabled: true
+          bucket: rke-gitlab-pages
+          connection:
+            secret: object-store-config
+            key: config
+        apiSeret:
+          secret: pages-secret
+          key: secret
+    installCertmanager: false
+    certmanager:
+      installCRDs: false
+    postgresql:
+      install: false
+    nginx-ingress:
+      enabled: false
+    prometheus:
+      install: false
+    pages:
+      metrics:
+        enabled: true
+        serviceMonitor:
+          enabled: true
+          additionalLabels:
+            app: gitlab-pages
+      ingress:
+        enabled: true
+        className: traefik
+        hostName: pages.0b.au
+        tls:
+          secretName: gitlab-pages-tls
+        proxyBodySize: 8196m
+    certmanager-issuer:
+      email: certs@example.com
+    openbao:
+      install: true
+      ingress:
+        tls:
+          # Like the other GitLab ingresses: an existing secret so Traefik doesn't
+          # log a missing one; the *.git.0b.au default cert is what gets served.
+          secretName: gitlab-wildcard-tls

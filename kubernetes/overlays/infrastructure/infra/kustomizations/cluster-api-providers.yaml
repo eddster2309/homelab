@@ -1,0 +1,20 @@
+---
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata:
+  name: cluster-api-providers
+  namespace: flux-system
+spec:
+  interval: 10m0s
+  path: ./kubernetes/overlays/infrastructure/infra/applications/cluster-api-providers
+  prune: true
+  sourceRef:
+    kind: "GitRepository"
+    name: "flux-system"
+  dependsOn:
+    - name: cluster-api-operator
+    - name: kamaji
+    - name: external-secrets-config
+  # Ready only once the operator has installed every provider, so that dependants find the CRDs.
+  wait: true
+  timeout: 15m

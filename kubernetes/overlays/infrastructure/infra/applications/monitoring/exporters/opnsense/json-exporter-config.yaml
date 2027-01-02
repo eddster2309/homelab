@@ -1,0 +1,64 @@
+# BGP from OPNsense's API. opnsense_bgp_peer_*: one per neighbour, by its description on OPNsense.
+# opnsense_bgp_path_*: one per prefix and announcer. _valid exists for every usable path, _best and
+# _multipath only for those where it is true, so traffic takes: _best or _multipath.
+modules:
+  bgp_summary:
+    http_client_config: &client
+      basic_auth:
+        username_file: /etc/opnsense-api/key
+        password_file: /etc/opnsense-api/secret
+      # Self-signed certificate, see opnsense-exporter-deployment.yaml
+      tls_config:
+        insecure_skip_verify: true
+    metrics:
+      - name: opnsense_bgp_peer
+        type: object
+        help: BGP neighbour of OPNsense
+        path: '{.response.ipv4Unicast.peers.*}'
+        valuetype: gauge
+        labels:
+          peer: '{.desc}'
+          remote_as: '{.remoteAs}'
+          state: '{.state}'
+        values:
+          info: 1
+      - name: opnsense_bgp_peer
+        type: object
+        help: BGP neighbour of OPNsense. The uptime is the time in the current state, also when down.
+        path: '{.response.ipv4Unicast.peers.*}'
+        valuetype: gauge
+        labels:
+          peer: '{.desc}'
+        values:
+          prefixes_received: '{.pfxRcd}'
+          prefixes_sent: '{.pfxSnt}'
+          uptime_milliseconds: '{.peerUptimeMsec}'
+      - name: opnsense_bgp_peer
+        type: object
+        help: BGP neighbour of OPNsense
+        path: '{.response.ipv4Unicast.peers.*}'
+        valuetype: counter
+        labels:
+          peer: '{.desc}'
+        values:
+          connections_established_total: '{.connectionsEstablished}'
+          connections_dropped_total: '{.connectionsDropped}'
+  bgp_routes:
+    http_client_config: *client
+    metrics:
+      - name: opnsense_bgp_path
+        type: object
+        help: A path to a prefix in OPNsense's BGP table
+        path: '{.rows[*]}'
+        valuetype: gauge
+        # FRR leaves a key out where it would be false
+        allow_missing_key: true
+        labels:
+          prefix: '{.network}'
+          nexthop: '{.ip}'
+          peer_id: '{.peerId}'
+          as_path: '{.path}'
+        values:
+          valid: '{.valid}'
+          best: '{.bestpath}'
+          multipath: '{.multipath}'

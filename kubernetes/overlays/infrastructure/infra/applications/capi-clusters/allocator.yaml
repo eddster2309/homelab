@@ -1,0 +1,106 @@
+# Makes the ResourceSetInputProvider slot-N of each VirtualCluster and gives each WorkspaceNetwork
+# its index: allocator.py.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: capi-allocator
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: capi-allocator
+rules:
+- apiGroups: [capi.example.com]
+  resources: [virtualclusters]
+  verbs: [get, list]
+- apiGroups: [capi.example.com]
+  resources: [virtualclusters/status]
+  verbs: [patch, update]
+# For blockOwnerDeletion in the providers' ownerReferences, where that is enforced.
+- apiGroups: [capi.example.com]
+  resources: [virtualclusters/finalizers]
+  verbs: [update]
+- apiGroups: [capi.example.com]
+  resources: [workspacenetworks]
+  verbs: [list]
+- apiGroups: [capi.example.com]
+  resources: [workspacenetworks/status]
+  verbs: [patch]
+- apiGroups: [fluxcd.controlplane.io]
+  resources: [resourcesetinputproviders]
+  verbs: [get, list, create, patch]
+- apiGroups: [cluster.x-k8s.io]
+  resources: [clusters]
+  verbs: [list]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: capi-allocator
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: capi-allocator
+subjects:
+- kind: ServiceAccount
+  name: capi-allocator
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: capi-allocator
+  annotations:
+    reloader.stakater.com/auto: "true"
+spec:
+  replicas: 1
+  # Never two at once, which could give one cluster two slots.
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: capi-allocator
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: capi-allocator
+    spec:
+      serviceAccountName: capi-allocator
+      terminationGracePeriodSeconds: 5
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+      - name: capi-allocator
+        image: docker.io/library/python:3.15-alpine
+        command: [python3, -I, /scripts/allocator.py]
+        ports:
+        - name: metrics
+          containerPort: 9100
+        # Fails when no pass has finished for 300 seconds.
+        livenessProbe:
+          httpGet:
+            path: /healthz
+            port: metrics
+          periodSeconds: 60
+        securityContext:
+          allowPrivilegeEscalation: false
+          readOnlyRootFilesystem: true
+          capabilities:
+            drop: [ALL]
+        resources:
+          requests:
+            cpu: 10m
+            memory: 32Mi
+          limits:
+            memory: 128Mi
+        volumeMounts:
+        - name: scripts
+          mountPath: /scripts
+          readOnly: true
+      volumes:
+      - name: scripts
+        configMap:
+          name: capi-allocator

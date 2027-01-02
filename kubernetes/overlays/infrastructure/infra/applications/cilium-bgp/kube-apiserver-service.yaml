@@ -1,0 +1,30 @@
+# The API server's address for everything outside the cluster, k8s-api.internal. Cilium
+# itself doesn't use it (applications/cilium: k8sServiceHost), as it has to run before this works.
+apiVersion: v1
+kind: Service
+metadata:
+  name: kube-apiserver-bgp
+  namespace: kube-system
+  labels:
+    lb: bgp
+  annotations:
+    lbipam.cilium.io/ips: "REDACTED_IP"
+    # Never delete the way in to the cluster because of a mistake in here.
+    kustomize.toolkit.fluxcd.io/prune: disabled
+spec:
+  type: LoadBalancer
+  # Only servers announce it, each while its own API server is ready. So the API doesn't depend on
+  # another node to forward to it. When a server comes or goes, some open connections are reset.
+  externalTrafficPolicy: Local
+  allocateLoadBalancerNodePorts: false
+  selector:
+    component: kube-apiserver
+    tier: control-plane
+  ports:
+    - name: https
+      port: 6443
+      targetPort: 6443
+    # RKE2's supervisor on the same nodes, where new nodes join.
+    - name: rke2-join
+      port: 9345
+      targetPort: 9345

@@ -1,0 +1,81 @@
+# The charts installed into every virtual cluster, and their versions: this is the one
+# place to bump them (Renovate reads these). A bump reaches all clusters at once.
+#
+# Images they pull go through Harbor by way of the workers' containerd mirrors
+# (resourceset.yaml): a chart using a registry that isn't mirrored there bypasses it.
+---
+# Keep in step with the main cluster's Cilium, which comes with RKE2.
+apiVersion: source.toolkit.fluxcd.io/v1
+kind: OCIRepository
+metadata:
+  name: capi-cilium
+spec:
+  interval: 12h
+  url: oci://quay.io/cilium/charts/cilium
+  layerSelector:
+    mediaType: application/vnd.cncf.helm.chart.content.v1.tar+gzip
+    operation: copy
+  ref:
+    tag: "1.20.6"
+---
+apiVersion: source.toolkit.fluxcd.io/v1
+kind: OCIRepository
+metadata:
+  name: capi-cert-manager
+spec:
+  interval: 12h
+  url: oci://quay.io/jetstack/charts/cert-manager
+  layerSelector:
+    mediaType: application/vnd.cncf.helm.chart.content.v1.tar+gzip
+    operation: copy
+  ref:
+    tag: "v1.22.0"
+---
+# Keep in step with applications/traefik/traefik-patch.yaml.
+apiVersion: source.toolkit.fluxcd.io/v1
+kind: OCIRepository
+metadata:
+  name: capi-traefik
+spec:
+  interval: 12h
+  url: oci://ghcr.io/traefik/helm/traefik
+  layerSelector:
+    mediaType: application/vnd.cncf.helm.chart.content.v1.tar+gzip
+    operation: copy
+  ref:
+    tag: "43.4.0"
+---
+# Chart 0.5.19 is proxmox-csi-plugin v0.23.0.
+apiVersion: source.toolkit.fluxcd.io/v1
+kind: OCIRepository
+metadata:
+  name: capi-proxmox-csi
+spec:
+  interval: 12h
+  url: oci://ghcr.io/sergelogvinov/charts/proxmox-csi-plugin
+  layerSelector:
+    mediaType: application/vnd.cncf.helm.chart.content.v1.tar+gzip
+    operation: copy
+  ref:
+    tag: "0.5.19"
+---
+# metrics-server has no chart in an OCI registry.
+apiVersion: source.toolkit.fluxcd.io/v1
+kind: HelmRepository
+metadata:
+  name: metrics-server
+spec:
+  interval: 24h
+  url: https://kubernetes-sigs.github.io/metrics-server/
+---
+apiVersion: source.toolkit.fluxcd.io/v1
+kind: HelmChart
+metadata:
+  name: capi-metrics-server
+spec:
+  interval: 12h
+  chart: metrics-server
+  version: "3.14.0"
+  sourceRef:
+    kind: HelmRepository
+    name: metrics-server

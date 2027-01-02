@@ -1,0 +1,28 @@
+# Coder's Prometheus endpoint (CODER_PROMETHEUS_* in coder-patch.yaml). The
+# chart has no metrics Service, so this one selects the coder pods directly.
+apiVersion: v1
+kind: Service
+metadata:
+  name: coder-metrics
+  labels:
+    app.kubernetes.io/name: coder-metrics
+spec:
+  selector:
+    app.kubernetes.io/name: coder
+    app.kubernetes.io/instance: coder
+  ports:
+  - name: metrics
+    port: 2112
+    targetPort: 2112
+---
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: coder
+spec:
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: coder-metrics
+  endpoints:
+  - port: metrics
+    interval: 60s

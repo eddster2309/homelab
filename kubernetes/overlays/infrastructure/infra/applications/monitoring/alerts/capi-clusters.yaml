@@ -1,0 +1,106 @@
+# The virtual clusters (applications/capi-clusters). The state metrics come from kube-state-metrics
+# (../vic-metrics-patch.yaml), capi-ca's and capi-allocator's from ../scrape_configs/capi-clusters.yaml.
+apiVersion: operator.victoriametrics.com/v1beta1
+kind: VMRule
+metadata:
+  name: capi-clusters
+spec:
+  groups:
+    - name: capi-clusters
+      rules:
+        # A stopped cluster (no workers) keeps its control plane.
+        - alert: VirtualClusterControlPlaneUnavailable
+          expr: max by (namespace, name) (capi_cluster_control_plane_available) == 0
+          for: 10m
+          labels:
+            severity: warning
+          annotations:
+            summary: "The control plane of virtual cluster {{ $labels.name }} is not available"
+            description: "`kubectl -n capi-clusters describe cluster,kamajicontrolplane {{ $labels.name }}` and `kubectl -n capi-clusters get pods` say why."
+        - alert: VirtualClusterMachineNotReady
+          expr: max by (namespace, name, cluster_name) (capi_machine_ready) == 0
+          for: 20m
+          labels:
+            severity: warning
+          annotations:
+            summary: "Worker {{ $labels.name }} of virtual cluster {{ $labels.cluster_name }} is not ready"
+            description: "`kubectl -n capi-clusters describe machine {{ $labels.name }}` says why. For the VM, `kubectl -n capmox-system logs deploy/capmox-controller-manager`."
+        # Those of a stopped cluster are suspended.
+        - alert: VirtualClusterHelmReleaseNotReady
+          expr: |
+            max by (namespace, name) (flux_helmrelease_ready{namespace="capi-clusters"}) == 0
+              unless on (namespace, name) flux_helmrelease_suspended == 1
+          for: 30m
+          labels:
+            severity: warning
+          annotations:
+            summary: "HelmRelease {{ $labels.name }} of a virtual cluster is not ready"
+            description: "`kubectl -n capi-clusters describe helmrelease {{ $labels.name }}` says why."
+        # <name>-tenant and -access aren't suspended when a cluster is stopped, and can fail then as
+        # nothing runs in it: <name>-logs, scaled to nothing, tells that it is.
+        - alert: VirtualClusterKustomizationNotReady
+          expr: |
+            label_replace(
+              max by (namespace, name) (flux_kustomization_ready{namespace="capi-clusters"}) == 0
+                unless on (namespace, name) flux_kustomization_suspended == 1,
+              "vc", "$1", "name", "(.+)-(tenant|access)")
+            unless on (vc)
+            label_replace(
+              kube_deployment_spec_replicas{namespace="capi-clusters", deployment=~".+-logs"} == 0,
+              "vc", "$1", "deployment", "(.+)-logs")
+          for: 30m
+          labels:
+            severity: warning
+          annotations:
+            summary: "Kustomization {{ $labels.name }} of a virtual cluster is not ready"
+            description: "`kubectl -n capi-clusters describe kustomizations.kustomize.toolkit.fluxcd.io {{ $labels.name }}` says why."
+        # One with a slot is a cluster, which the alerts above cover.
+        - alert: VirtualClusterWithoutSlot
+          expr: max by (namespace, name) (capi_virtualcluster_ready{slot=""}) == 0
+          for: 30m
+          labels:
+            severity: warning
+          annotations:
+            summary: "VirtualCluster {{ $labels.name }} has no slot, so no cluster is made"
+            description: "`kubectl -n capi-clusters describe virtualcluster {{ $labels.name }}` and `kubectl -n capi-clusters logs deploy/capi-allocator` say why."
+        # Without these, none of the alerts above can fire.
+        - alert: VirtualClusterStateMetricsMissing
+          expr: absent(flux_kustomization_ready)
+          for: 15m
+          labels:
+            severity: warning
+          annotations:
+            summary: "kube-state-metrics sends no state of the virtual clusters and of Flux"
+            description: "`kubectl -n monitoring logs deploy/vicmetrics-kube-state-metrics` says why."
+        - alert: CapiCaFailing
+          expr: time() - max(capi_ca_last_success_timestamp_seconds) > 1200
+          for: 5m
+          labels:
+            severity: warning
+          annotations:
+            summary: "capi-ca has not had a good pass for {{ $value | humanizeDuration }}"
+            description: "New clusters get no CA, so their apps get no certificates. `kubectl -n capi-clusters logs deploy/capi-ca` says why."
+        - alert: CapiCaMetricsMissing
+          expr: absent(capi_ca_last_success_timestamp_seconds)
+          for: 15m
+          labels:
+            severity: warning
+          annotations:
+            summary: "capi-ca sends no metrics"
+            description: "Check `kubectl -n capi-clusters get pods -l app.kubernetes.io/name=capi-ca` and the VMPodScrape capi-clusters in monitoring."
+        - alert: CapiAllocatorFailing
+          expr: time() - max(capi_allocator_last_success_timestamp_seconds) > 1200
+          for: 5m
+          labels:
+            severity: warning
+          annotations:
+            summary: "capi-allocator has not had a good pass for {{ $value | humanizeDuration }}"
+            description: "New VirtualClusters get no slot, changes to them are not applied, or a Coder VM gets no network. `kubectl -n capi-clusters logs deploy/capi-allocator` says why."
+        - alert: CapiAllocatorMetricsMissing
+          expr: absent(capi_allocator_last_success_timestamp_seconds)
+          for: 15m
+          labels:
+            severity: warning
+          annotations:
+            summary: "capi-allocator sends no metrics"
+            description: "Check `kubectl -n capi-clusters get pods -l app.kubernetes.io/name=capi-allocator` and the VMPodScrape capi-clusters in monitoring."

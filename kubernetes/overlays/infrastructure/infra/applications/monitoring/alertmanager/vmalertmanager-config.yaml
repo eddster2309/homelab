@@ -1,0 +1,19 @@
+apiVersion: operator.victoriametrics.com/v1beta1
+kind: VMAlertmanagerConfig
+metadata:
+  name: default
+spec:
+  route:
+    receiver: all-channels
+    # Not Watchdog, which always fires, nor InfoInhibitor. What doesn't match goes to the chart's "blackhole".
+    matchers: ['severity!="none"']
+    group_by: ['alertname', 'namespace']
+    group_wait: 30s
+    group_interval: 5m
+    repeat_interval: 12h
+  receivers:
+    - name: all-channels
+      discord_configs:
+        - webhook_url_secret:
+            name: alertmanager-discord
+            key: webhook_url

@@ -1,0 +1,73 @@
+# DSL line stats from the Vigor 167 modem in front of OPNsense. The modem sits on the
+# WAN wire; OPNsense reaches it through a WAN IP alias (REDACTED_IP) and a source NAT
+# rule, and lets the Kubernetes VLAN in on port 443. None of that is in git.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: draytek-exporter
+  labels:
+    app: draytek-exporter
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: draytek-exporter
+  template:
+    metadata:
+      labels:
+        app: draytek-exporter
+      annotations:
+        reloader.stakater.com/auto: "true"
+    spec:
+      initContainers:
+        # a sidecar, so that it is up before the exporter's first login
+        - name: https
+          image: nginx/nginx-unprivileged:1.31.11-alpine
+          restartPolicy: Always
+          startupProbe:
+            exec:
+              command: ["nc", "-z", "REDACTED_IP", "8080"]
+            periodSeconds: 1
+          volumeMounts:
+            - name: nginx
+              mountPath: /etc/nginx/nginx.conf
+              subPath: nginx.conf
+          resources:
+            requests:
+              cpu: 10m
+              memory: 16Mi
+            limits:
+              cpu: 100m
+              memory: 64Mi
+      containers:
+        - name: draytek-exporter
+          image: quay.io/superq/draytek-exporter:v0.2.2
+          args:
+            - --target=REDACTED_IP:8080
+            - --username=$(DRAYTEK_USERNAME)
+          ports:
+            - name: metrics
+              containerPort: 9103
+              protocol: TCP
+          env:
+            - name: DRAYTEK_USERNAME
+              valueFrom:
+                secretKeyRef:
+                  name: draytek-exporter-credentials
+                  key: username
+            - name: DRAYTEK_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: draytek-exporter-credentials
+                  key: password
+          resources:
+            requests:
+              cpu: 10m
+              memory: 32Mi
+            limits:
+              cpu: 100m
+              memory: 64Mi
+      volumes:
+        - name: nginx
+          configMap:
+            name: draytek-exporter-nginx

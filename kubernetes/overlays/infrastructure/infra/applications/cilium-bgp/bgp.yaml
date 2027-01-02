@@ -1,0 +1,131 @@
+# LoadBalancer IPs OPNsense learns over BGP (AS 65001) from the cluster (AS 65010).
+# No VLAN carries this subnet: each address is a /32 with one next hop per node, and
+# OPNsense spreads connections across them. This is the only pool: a LoadBalancer
+# service without the label lb=bgp gets no address.
+apiVersion: "cilium.io/v2"
+kind: CiliumLoadBalancerIPPool
+metadata:
+  name: "bgp-services"
+spec:
+  blocks:
+  # .240 and up are for servers outside the cluster: .251 is NTP, .252 IPA's LDAP.
+  - start: "REDACTED_IP"
+    stop: "REDACTED_IP"
+  serviceSelector:
+    matchLabels:
+      lb: bgp
+---
+apiVersion: "cilium.io/v2"
+kind: CiliumBGPClusterConfig
+metadata:
+  name: opnsense
+spec:
+  # Not the tainted netflow node: it runs no Traefik pod, and has its own config below.
+  nodeSelector:
+    matchExpressions:
+    - key: dedicated
+      operator: NotIn
+      values: ["netflow"]
+  bgpInstances:
+  - name: main
+    localASN: 65010
+    peers:
+    - name: opnsense
+      peerASN: 65001
+      peerAddress: REDACTED_IP
+      peerConfigRef:
+        name: opnsense
+---
+apiVersion: "cilium.io/v2"
+kind: CiliumBGPPeerConfig
+metadata:
+  name: opnsense
+spec:
+  # A dead node leaves the route after 9s. No graceful restart: it would keep
+  # sending traffic to a crashed node until its timer ran out.
+  timers:
+    connectRetryTimeSeconds: 5
+    holdTimeSeconds: 9
+    keepAliveTimeSeconds: 3
+  families:
+  - afi: ipv4
+    safi: unicast
+    advertisements:
+      matchLabels:
+        advertise: bgp-services
+---
+apiVersion: "cilium.io/v2"
+kind: CiliumBGPAdvertisement
+metadata:
+  name: bgp-services
+  labels:
+    advertise: bgp-services
+spec:
+  advertisements:
+  - advertisementType: Service
+    service:
+      addresses:
+      - LoadBalancerIP
+    selector:
+      matchLabels:
+        lb: bgp
+      # netflow's address comes only from its own node, below.
+      matchExpressions:
+      - key: kustomize.toolkit.fluxcd.io/name
+        operator: NotIn
+        values: ["netflow"]
+---
+# netflow's REDACTED_IP (goflow2 + eve-receiver) is advertised only by the dedicated
+# node those pods are pinned to. From any other node, Cilium forwards to the pod with
+# DSR geneve encapsulation, which pushes OPNsense's 1420-byte NetFlow v9 datagrams past
+# 1500 bytes; the resulting IP fragments are dropped, so almost no flows arrive.
+apiVersion: "cilium.io/v2"
+kind: CiliumBGPClusterConfig
+metadata:
+  name: opnsense-netflow
+spec:
+  nodeSelector:
+    matchLabels:
+      dedicated: netflow
+  bgpInstances:
+  - name: main
+    localASN: 65010
+    peers:
+    - name: opnsense
+      peerASN: 65001
+      peerAddress: REDACTED_IP
+      peerConfigRef:
+        name: opnsense-netflow
+---
+apiVersion: "cilium.io/v2"
+kind: CiliumBGPPeerConfig
+metadata:
+  name: opnsense-netflow
+spec:
+  timers:
+    connectRetryTimeSeconds: 5
+    holdTimeSeconds: 9
+    keepAliveTimeSeconds: 3
+  families:
+  - afi: ipv4
+    safi: unicast
+    advertisements:
+      matchLabels:
+        advertise: netflow
+---
+apiVersion: "cilium.io/v2"
+kind: CiliumBGPAdvertisement
+metadata:
+  name: netflow
+  labels:
+    advertise: netflow
+spec:
+  advertisements:
+  - advertisementType: Service
+    service:
+      addresses:
+      - LoadBalancerIP
+    selector:
+      matchLabels:
+        lb: bgp
+        kustomize.toolkit.fluxcd.io/name: netflow

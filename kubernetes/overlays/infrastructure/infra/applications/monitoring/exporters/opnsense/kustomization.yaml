@@ -1,0 +1,15 @@
+# OPNsense metrics through its API, besides the node_exporter on the firewall (scrape_configs/opnsense.yaml):
+# opnsense-exporter for the firewall itself, json_exporter for BGP, which that one lacks.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+- opnsense-exporter-deployment.yaml
+- json-exporter-deployment.yaml
+- secret.yaml
+- services.yaml
+- scrapes.yaml
+- netpol.yaml
+configMapGenerator:
+- name: opnsense-json-exporter
+  files:
+  - config.yaml=json-exporter-config.yaml

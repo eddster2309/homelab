@@ -1,0 +1,26 @@
+apiVersion: postgresql.cnpg.io/v1
+kind: Cluster
+metadata:
+  name: netbox-db
+spec:
+  inheritedMetadata:
+    labels:
+      # Longhorn ignores recurring-job labels on a PVC unless source is enabled;
+      # without it the volume fell into "default" and was backed up nightly.
+      recurring-job.longhorn.io/source: enabled
+      recurring-job-group.longhorn.io/default: disabled
+      # Weekly trim only, no Longhorn backup.
+      recurring-job-group.longhorn.io/no-backup: enabled
+  instances: 2
+  imageName: ghcr.io/cloudnative-pg/postgresql:18.7-standard-trixie
+  postgresql:
+    parameters:
+      # Caps WAL held for a down standby; past this it catches up from the barman archive.
+      max_slot_wal_keep_size: 10GB
+  affinity:
+    podAntiAffinityType: required
+  storage:
+    size: 10Gi
+    storageClass: longhorn-single
+  monitoring:
+    enablePodMonitor: true

@@ -1,0 +1,15 @@
+{
+  "proxmox": {
+    "proxmox_url": "https://pve.internal",
+    "proxmox_ca": "/etc/ssl/ipa/ca-certificates.crt",
+    "proxmox_token": "/etc/vm-identity-proxmox/token"
+  },
+  "kubernetes": {
+    "url": "https://kubernetes.default.svc",
+    "service_account": "/var/run/secrets/kubernetes.io/serviceaccount"
+  },
+  "networks": ["REDACTED_IP/8"],
+  "skip_pools": ["fleeting", "capi"],
+  "unwatched_pools": ["fleeting", "PackerBuild", "capi"],
+  "unwatched": ["coder-jack-artifactory-dev", "ipa01", "kasm", "vm-hppve-truenas-1"]
+}

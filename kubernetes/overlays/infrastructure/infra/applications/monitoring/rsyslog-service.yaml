@@ -1,0 +1,25 @@
+# On Traefik's BGP address (applications/cilium-bgp)
+apiVersion: v1
+kind: Service
+metadata:
+  name: rsyslog-bgp
+  labels:
+    lb: bgp
+  annotations:
+    external-dns.kubernetes.io/hostname: syslog.internal
+    lbipam.cilium.io/ips: "REDACTED_IP"
+    lbipam.cilium.io/sharing-key: "traefik-bgp"
+    lbipam.cilium.io/sharing-cross-namespace: "traefik,monitoring"
+spec:
+  type: LoadBalancer
+  selector:
+    app: rsyslog
+  ports:
+    - name: syslog-tcp
+      port: 514
+      targetPort: 51514
+      protocol: TCP
+    - name: syslog-udp
+      port: 514
+      targetPort: 51514
+      protocol: UDP

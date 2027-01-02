@@ -1,0 +1,75 @@
+# The NetFlow pipeline (applications/netflow): goflow2 -> Kafka -> ClickHouse, and the
+# dns-tail/dns-maint enrichers. A sensor or a rollup that stops leaves pages that look
+# normal but miss data, so silence is what these watch for.
+apiVersion: operator.victoriametrics.com/v1beta1
+kind: VMRule
+metadata:
+  name: netflow-pipeline
+spec:
+  groups:
+    - name: netflow-pipeline
+      rules:
+        # Normal is about 1000 B/s. When netflow's address is announced from the wrong node only
+        # small packets get through (under 2 B/s, 2026-12-20), so test for near zero.
+        # vector(0) covers the series being absent (goflow2 down, or no packet at all).
+        - alert: NetflowOpnsenseSilent
+          expr: |
+            (sum(rate(goflow2_flow_traffic_bytes_total{remote_ip="REDACTED_IP"}[5m])) or vector(0)) < 100
+          for: 10m
+          labels:
+            severity: critical
+          annotations:
+            summary: "No NetFlow from OPNsense"
+            description: "goflow2 receives almost nothing from OPNsense, and flows missed now can't be recovered. Check on the firewall that `vtysh -c 'show ip route REDACTED_IP'` goes only through REDACTED_IP (k8s-netflow01) and that Reporting > NetFlow still lists its interfaces, then goflow2."
+        # Only dns-maint sets these; the dns-tail pod exports them as 0. The metric name goes into
+        # a label because the subtraction drops it, which would merge the rollups into one series.
+        - alert: NetflowRollupStuck
+          expr: |
+            time() - label_replace(
+              {__name__=~"dns_tail_rollup_.*timestamp_seconds", container="dns-maint"},
+              "rollup", "$1", "__name__", "dns_tail_(rollup.*)_timestamp_seconds"
+            ) > 3600
+          for: 15m
+          labels:
+            severity: warning
+          annotations:
+            summary: "NetFlow {{ $labels.rollup }} {{ $labels.table }} is behind"
+            description: "A dns-maint rollup (pod {{ $labels.pod }}) is {{ $value | humanizeDuration }} behind; pages that read it miss recent traffic. Check `kubectl -n netflow logs deploy/dns-maint`."
+        - alert: NetflowRollupMetricsMissing
+          expr: absent(dns_tail_rollup_lan_timestamp_seconds{container="dns-maint"})
+          for: 30m
+          labels:
+            severity: warning
+          annotations:
+            summary: "dns-maint is not reporting"
+            description: "No rollup metrics from dns-maint for 30 minutes: domains, workloads and rollups are not being filled in."
+        # Highest seen in normal running: about 8500.
+        - alert: NetflowKafkaLag
+          expr: |
+            sum by (consumergroup, topic) (kafka_consumergroup_lag{namespace="netflow", consumergroup=~"clickhouse.*"}) > 20000
+          for: 15m
+          labels:
+            severity: warning
+          annotations:
+            summary: "ClickHouse is behind on Kafka topic {{ $labels.topic }}"
+            description: "{{ $value }} messages waiting for {{ $labels.consumergroup }}. Kafka keeps 24 h; after that they are lost."
+        - alert: NetflowClickHouseDiskLow
+          expr: |
+            chi_clickhouse_metric_DiskAvailable_default{chi="netflow"}
+              / chi_clickhouse_metric_DiskTotal_default{chi="netflow"} < 0.15
+          for: 30m
+          labels:
+            severity: warning
+          annotations:
+            summary: "NetFlow ClickHouse disk is over 85% full"
+            description: "{{ $value | humanizePercentage }} of the disk is free."
+        # Runs every 6 h; 13 h is two missed runs.
+        - alert: NetflowIntelUpdateStale
+          expr: |
+            time() - kube_cronjob_status_last_successful_time{namespace="netflow", cronjob="intel-update"} > 46800
+          for: 15m
+          labels:
+            severity: warning
+          annotations:
+            summary: "Threat-intel lists are not updating"
+            description: "intel-update last succeeded {{ $value | humanizeDuration }} ago. Check its last Job in the netflow namespace."

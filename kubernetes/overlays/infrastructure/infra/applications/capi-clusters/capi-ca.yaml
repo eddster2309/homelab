@@ -1,0 +1,180 @@
+# Gives each virtual cluster its own CA in Vault, and its cert-manager a login for it: capi-ca.py.
+#
+# Vault's role capi-ca (garage: vault/terraform/configure/capi_ca.tf) is for this account in this
+# namespace. cert-manager here has a role and account of its own, capi-api-cert, for the API
+# servers' certificates, which can't do anything else.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: capi-ca
+---
+# Vault asks the API server whether the token is valid, and shows that same token to be allowed
+# to ask, as for vm-identity.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: capi-ca-auth-delegator
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: system:auth-delegator
+subjects:
+- kind: ServiceAccount
+  name: capi-ca
+  namespace: capi-clusters
+---
+# No Secrets here: of each cluster it may read only <name>-sa-certificate, for the public key in
+# it, by a Role <name>-capi-ca from resourceset.yaml.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: capi-ca
+rules:
+- apiGroups: [fluxcd.controlplane.io]
+  resources: [resourcesetinputproviders]
+  verbs: [list]
+# So that nothing is removed of a cluster that is still there.
+- apiGroups: [cluster.x-k8s.io]
+  resources: [clusters]
+  verbs: [list]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: capi-ca
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: capi-ca
+subjects:
+- kind: ServiceAccount
+  name: capi-ca
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: capi-api-cert
+---
+# As for capi-ca above: Vault checks the token with itself.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: capi-api-cert-auth-delegator
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: system:auth-delegator
+subjects:
+- kind: ServiceAccount
+  name: capi-api-cert
+  namespace: capi-clusters
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: capi-api-cert-token
+rules:
+- apiGroups: [""]
+  resources: [serviceaccounts/token]
+  resourceNames: [capi-api-cert]
+  verbs: [create]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: capi-api-cert-token
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: capi-api-cert-token
+subjects:
+- kind: ServiceAccount
+  name: cert-manager
+  namespace: cert-manager
+---
+# For the API servers' certificates, api.<name>.example.com, from the Kubernetes CA itself.
+apiVersion: cert-manager.io/v1
+kind: Issuer
+metadata:
+  name: k8s-ca
+spec:
+  vault:
+    server: https://vault.internal
+    path: k8s-pki/sign/api
+    caBundleSecretRef:
+      name: ipa-ca
+      key: ca-certificates.crt
+    auth:
+      kubernetes:
+        mountPath: /v1/auth/kubernetes
+        role: capi-api-cert
+        serviceAccountRef:
+          name: capi-api-cert
+          # Vault asks the API server about the token, which takes only this one.
+          audiences: ["https://kubernetes.default.svc.cluster.local"]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: capi-ca
+  annotations:
+    reloader.stakater.com/auto: "true"
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: capi-ca
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: capi-ca
+    spec:
+      serviceAccountName: capi-ca
+      terminationGracePeriodSeconds: 5
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+      - name: capi-ca
+        image: docker.io/library/python:3.15-alpine
+        command: [python3, -I, /scripts/capi-ca.py]
+        env:
+        - name: VAULT_ADDR
+          value: https://vault.internal
+        ports:
+        - name: metrics
+          containerPort: 9100
+        # Fails when no pass, every 10 seconds, has finished for 5 minutes.
+        livenessProbe:
+          httpGet:
+            path: /healthz
+            port: metrics
+          periodSeconds: 60
+        securityContext:
+          allowPrivilegeEscalation: false
+          readOnlyRootFilesystem: true
+          capabilities:
+            drop: [ALL]
+        resources:
+          requests:
+            cpu: 20m
+            memory: 32Mi
+          limits:
+            memory: 128Mi
+        volumeMounts:
+        - name: scripts
+          mountPath: /scripts
+        - name: ipa-ca
+          mountPath: /etc/ipa
+      volumes:
+      - name: scripts
+        configMap:
+          name: capi-ca
+      - name: ipa-ca
+        configMap:
+          name: ipa-ca

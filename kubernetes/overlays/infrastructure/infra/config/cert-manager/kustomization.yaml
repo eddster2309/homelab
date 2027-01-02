@@ -1,0 +1,5 @@
+resources: 
+  - selfsignedissuer.yaml
+  - letsencrypt-issuer.yaml
+  - ipa-acme-issuer.yaml
+  - certificate.yaml

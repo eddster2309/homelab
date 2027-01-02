@@ -1,0 +1,15 @@
+apiVersion: helm.toolkit.fluxcd.io/v2
+kind: HelmRelease
+metadata:
+  name: metrics-server
+spec:
+  values:
+    # The chart's newest release (3.14.0) still ships 0.9.0.
+    image:
+      repository: registry.k8s.io/metrics-server/metrics-server
+      tag: v0.9.2
+    args:
+      - --kubelet-insecure-tls
+      - --kubelet-preferred-address-types=InternalIP
+    podAnnotations:
+      reloader.stakater.com/auto: "true"

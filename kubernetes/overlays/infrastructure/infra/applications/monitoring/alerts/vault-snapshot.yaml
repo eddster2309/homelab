@@ -1,0 +1,41 @@
+# Vault's hourly Raft snapshot to S3 (garage: vault/ansible/roles/vault, vault-snapshot).
+# The job writes both metrics after a successful upload only, and Alloy on vault01 pushes them.
+#
+# namespace is there because Alertmanager only sends alerts with this label to Discord, and metrics from Alloy
+# don't have it.
+apiVersion: operator.victoriametrics.com/v1beta1
+kind: VMRule
+metadata:
+  name: vault-snapshot
+spec:
+  groups:
+    - name: vault-snapshot
+      rules:
+        - alert: VaultSnapshotStale
+          expr: time() - vault_snapshot_last_success_timestamp_seconds > 3 * 3600
+          for: 5m
+          labels:
+            severity: critical
+            namespace: monitoring
+          annotations:
+            summary: "No Vault snapshot for {{ $value | humanizeDuration }}"
+            description: "The hourly snapshot on {{ $labels.instance }} keeps failing. Check `journalctl -u vault-snapshot`; `systemctl start vault-snapshot` tries again."
+        # Also when vault01 or its Alloy is down.
+        - alert: VaultSnapshotMetricMissing
+          expr: absent(vault_snapshot_last_success_timestamp_seconds)
+          for: 30m
+          labels:
+            severity: critical
+            namespace: monitoring
+          annotations:
+            summary: "Nothing is known about Vault's snapshots"
+            description: "vault01 has not reported its last snapshot for 30 minutes, so a failing snapshot job would go unnoticed. Check Alloy on vault01."
+        - alert: VaultSnapshotPasswordLogin
+          expr: vault_snapshot_password_login == 1
+          for: 2h
+          labels:
+            severity: warning
+            namespace: monitoring
+          annotations:
+            summary: "Vault's snapshot job logs in with its password"
+            description: "The snapshots are being made, but the certificate login on {{ $labels.instance }} fails. `journalctl -u vault-snapshot` says why; the certificate may have expired."

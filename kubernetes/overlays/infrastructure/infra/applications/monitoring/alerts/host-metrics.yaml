@@ -1,0 +1,96 @@
+# The servers themselves, and whether what we know of them is complete. Mostly from garage's role
+# host_metrics (vault/ansible/roles/host_metrics).
+#
+# On k8s-worker01 and k8s-netflow01 both Alloy (job host-metrics) and the cluster's node-exporter read
+# /var/lib/prometheus/node-exporter. The alerts on files use the latter there, so that they fire once.
+apiVersion: operator.victoriametrics.com/v1beta1
+kind: VMRule
+metadata:
+  name: host-metrics
+spec:
+  groups:
+    - name: host-metrics
+      rules:
+        # The chart's NodeSystemdServiceFailed is for the cluster's node-exporter only. Left out: units that
+        # have always failed on ntp01, ntp02 and vault, and do no harm. CI's VMs live for less than 15 minutes.
+        - alert: SystemdUnitFailed
+          expr: |
+            node_systemd_unit_state{state="failed", job!="node-exporter", name!~"ifup@.+[.]service|sssd-.+[.]socket"} == 1
+          for: 15m
+          labels:
+            severity: warning
+          annotations:
+            summary: "{{ $labels.name }} has failed on {{ $labels.instance }}"
+            description: "There: `systemctl status {{ $labels.name }}` and `journalctl -u {{ $labels.name }}`."
+        # The agent says so itself, to Alloy: 4.14 and version 5 alike. If all of them do, it is the manager on
+        # wazuh01, or its certificate.
+        - alert: WazuhAgentNotConnected
+          expr: wazuh_agent_status{status="connected", job!="node-exporter"} == 0
+          for: 15m
+          labels:
+            severity: warning
+          annotations:
+            summary: "The Wazuh agent on {{ $labels.instance }} isn't connected"
+            description: "Wazuh doesn't see what happens there. `systemctl status wazuh-agent` and /var/ossec/logs/ossec.log there say why. With version 5 it may be the certificate: `host-cert-renew --check`."
+        # NodeTextFileCollectorScrapeError does this for the cluster's node-exporter.
+        - alert: TextfileUnreadable
+          expr: |
+            node_textfile_scrape_error{job!="node-exporter"} == 1
+            unless node_textfile_scrape_error{job="host-metrics", instance=~"k8s-.+"}
+          for: 10m
+          labels:
+            severity: warning
+          annotations:
+            summary: "Alloy on {{ $labels.instance }} can't read a file with metrics"
+            description: "The metrics in it are missing. `journalctl -u alloy | grep textfile` there names the file."
+        # Every 15 minutes at the latest, except for files that are only written now and then. Of those, the
+        # certificates, backups and IPA's health check have alerts of their own.
+        - alert: TextfileStale
+          expr: |
+            time() - (
+              node_textfile_mtime_seconds{file!~".*(host-cert|snapshot|backup|health).*"}
+              unless node_textfile_mtime_seconds{job="host-metrics", instance=~"k8s-.+"}
+            ) > 2 * 3600
+          for: 15m
+          labels:
+            severity: warning
+          annotations:
+            summary: "{{ $labels.file }} on {{ $labels.instance }} is {{ $value | humanizeDuration }} old"
+            description: "Its metrics still show the last values. The timer that writes it has stopped or fails: `systemctl list-timers` there. For /host/textfile, look in /var/lib/prometheus/node-exporter."
+        # Refused by log.internal, or too old once it could be sent. dropped_series is what the
+        # configuration leaves out.
+        - alert: AlloyLosingSamples
+          expr: |
+            sum by (instance) (
+              increase({
+                __name__=~"prometheus_remote_storage_samples_(failed|dropped)_total",
+                reason!="dropped_series"
+              }[15m])
+            ) > 0
+          for: 5m
+          labels:
+            severity: warning
+          annotations:
+            summary: "Alloy on {{ $labels.instance }} lost {{ $value | humanize }} samples in 15 minutes"
+            description: "`journalctl -u alloy` there has the answer from log.internal."
+        # Only seen if something still arrives. A server that sends nothing at all has no series.
+        - alert: AlloyBehind
+          expr: |
+            max by (instance) (prometheus_remote_storage_highest_timestamp_in_seconds)
+            - min by (instance) (prometheus_remote_storage_queue_highest_sent_timestamp_seconds > 0) > 300
+          for: 10m
+          labels:
+            severity: warning
+          annotations:
+            summary: "Alloy on {{ $labels.instance }} sends its metrics {{ $value | humanizeDuration }} late"
+            description: "Alerts on this server come late or not at all. `journalctl -u alloy` there says whether log.internal is slow or refuses them."
+        - alert: AlloyUnhealthy
+          expr: |
+            sum by (instance) (alloy_component_controller_running_components{health_type=~"unhealthy|exited"}) > 0
+            or max by (instance) (alloy_config_last_load_successful) == 0
+          for: 15m
+          labels:
+            severity: warning
+          annotations:
+            summary: "Part of Alloy on {{ $labels.instance }} doesn't work"
+            description: "A component has failed, or the last configuration was refused. `journalctl -u alloy -p warning` there says which."

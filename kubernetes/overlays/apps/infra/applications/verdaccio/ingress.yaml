@@ -1,0 +1,32 @@
+# https://cache.0b.au/npm/ -> Verdaccio, with the prefix stripped. The longer
+# path wins over the nginx dlcache's "/" on the same host. Internal only and
+# without Authelia, like the dlcache.
+apiVersion: traefik.io/v1alpha1
+kind: Middleware
+metadata:
+  name: strip-npm
+spec:
+  stripPrefix:
+    prefixes:
+      - /npm
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: verdaccio
+  annotations:
+    traefik.ingress.kubernetes.io/router.entrypoints: websecure
+    traefik.ingress.kubernetes.io/router.middlewares: verdaccio-strip-npm@kubernetescrd
+spec:
+  ingressClassName: traefik
+  rules:
+    - host: cache.0b.au
+      http:
+        paths:
+          - path: /npm
+            pathType: Prefix
+            backend:
+              service:
+                name: verdaccio
+                port:
+                  number: 4873

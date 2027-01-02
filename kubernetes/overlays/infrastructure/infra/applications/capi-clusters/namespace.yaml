@@ -1,0 +1,10 @@
+# Holds every virtual cluster's control plane, Cluster API objects and secrets.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: capi-clusters
+  labels:
+    app: capi-clusters
+  annotations:
+    # Deleting this namespace deletes every virtual cluster.
+    kustomize.toolkit.fluxcd.io/prune: disabled

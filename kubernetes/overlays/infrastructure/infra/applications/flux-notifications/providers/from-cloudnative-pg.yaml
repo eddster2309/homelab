@@ -1,0 +1,10 @@
+---
+apiVersion: notification.toolkit.fluxcd.io/v1
+kind: Provider
+metadata:
+  name: notify-from-cloudnative-pg
+  namespace: flux-system
+spec:
+  type: generic
+  # /hook/<sha256(receiver token + receiver name + namespace)>
+  address: http://webhook-receiver.flux-system.svc.cluster.local/hook/cc2d90a58712867466d467d8fd5262190f708a125375dbbd37c2b67cde9e3fff

@@ -1,0 +1,24 @@
+# Upstream defaults to kamaji-system. Its own namespace keeps the provider apart from the
+# Kamaji HelmRelease; the operator rewrites the namespace in the manifests.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: capi-kamaji-system
+---
+apiVersion: operator.cluster.x-k8s.io/v1alpha2
+kind: ControlPlaneProvider
+metadata:
+  name: kamaji
+  namespace: capi-kamaji-system
+spec:
+  # renovate: datasource=github-releases depName=clastix/cluster-api-control-plane-provider-kamaji
+  version: v0.22.0
+  patches:
+  # It used 79Mi of upstream's 128Mi with a single cluster.
+  - target:
+      kind: Deployment
+      name: capi-kamaji-controller-manager
+    patch: |
+      - op: replace
+        path: /spec/template/spec/containers/0/resources/limits/memory
+        value: 512Mi

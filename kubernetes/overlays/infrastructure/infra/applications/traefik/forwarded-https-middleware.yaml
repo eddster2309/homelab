@@ -1,0 +1,12 @@
+# Traefik sends X-Forwarded-Proto: wss on websocket upgrades. Rails (GitLab's
+# ActionCable at /-/cable) then treats the request as plain HTTP, rejects the
+# https:// Origin and answers 404, so Duo Chat replies never stream. Both TLS
+# entrypoints use this (traefik-patch.yaml), and everything on them is HTTPS.
+apiVersion: traefik.io/v1alpha1
+kind: Middleware
+metadata:
+  name: forwarded-https
+spec:
+  headers:
+    customRequestHeaders:
+      X-Forwarded-Proto: https

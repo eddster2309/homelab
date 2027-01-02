@@ -1,0 +1,79 @@
+# Namespace-local CA for OpenSearch node TLS (transport + HTTP 9200) and the
+# securityadmin client cert, instead of the image's demo installer (which skips
+# writing certs once opensearch.yml already has a plugins.security block).
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: opensearch-ca
+spec:
+  isCA: true
+  commonName: opensearch-ca
+  secretName: opensearch-ca
+  duration: 87600h
+  privateKey:
+    algorithm: RSA
+    size: 2048
+  issuerRef:
+    kind: ClusterIssuer
+    name: selfsigned-cluster-issuer
+    group: cert-manager.io
+---
+apiVersion: cert-manager.io/v1
+kind: Issuer
+metadata:
+  name: opensearch-ca
+spec:
+  ca:
+    secretName: opensearch-ca
+---
+# Subject must match plugins.security.nodes_dn in opensearch-patch.yaml.
+# OpenSearch only reads PKCS#8 keys.
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: opensearch-node
+spec:
+  commonName: opensearch-cluster-master
+  secretName: opensearch-node-tls
+  duration: 8760h
+  renewBefore: 720h
+  dnsNames:
+  - opensearch-cluster-master
+  - opensearch-cluster-master.opensearch.svc
+  - opensearch-cluster-master.opensearch.svc.cluster.local
+  - opensearch-cluster-master-headless
+  - "*.opensearch-cluster-master-headless.opensearch.svc.cluster.local"
+  - localhost
+  usages:
+  - server auth
+  - client auth
+  privateKey:
+    algorithm: RSA
+    size: 2048
+    encoding: PKCS8
+  issuerRef:
+    kind: Issuer
+    name: opensearch-ca
+    group: cert-manager.io
+---
+# Subject must match plugins.security.authcz.admin_dn. Mounted at
+# config/admin-certs for securityadmin.sh (see opensearch-patch.yaml).
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: opensearch-admin
+spec:
+  commonName: opensearch-admin
+  secretName: opensearch-admin-tls
+  duration: 8760h
+  renewBefore: 720h
+  usages:
+  - client auth
+  privateKey:
+    algorithm: RSA
+    size: 2048
+    encoding: PKCS8
+  issuerRef:
+    kind: Issuer
+    name: opensearch-ca
+    group: cert-manager.io

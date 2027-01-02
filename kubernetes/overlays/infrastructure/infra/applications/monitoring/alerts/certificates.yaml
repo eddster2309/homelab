@@ -1,0 +1,30 @@
+# Certificates that servers show, each probed by the server's own Alloy (garage: vault/ansible/roles/host_metrics
+# and pve/ansible/roles/alloy), and those behind blackbox-http. The servers' client certificates are in
+# host-certs.yaml.
+apiVersion: operator.victoriametrics.com/v1beta1
+kind: VMRule
+metadata:
+  name: certificates
+spec:
+  groups:
+    - name: certificates
+      rules:
+        # certmonger renews with 28 days left, certbot and cert-manager with 30, so at 14 it has failed for
+        # two weeks. kind="upstream" are the public DNS servers that blocky probes: not ours to renew.
+        - alert: CertificateExpiringSoon
+          expr: probe_ssl_earliest_cert_expiry{kind!="upstream"} - time() < 14 * 86400
+          for: 1h
+          labels:
+            severity: warning
+          annotations:
+            summary: "The certificate of {{ $labels.instance }} {{ $labels.probe }} expires in {{ $value | humanizeDuration }}"
+            description: "It should have been renewed by now. From IPA: `getcert list` on the server. From Let's Encrypt: `kubectl get certificates -A` in the cluster, or certbot's or the service's own log. If it was renewed, the service still uses the old one."
+        # The probe checks the certificate, and has no expiry to report once that is refused.
+        - alert: CertificateProbeFailing
+          expr: probe_success{kind=~"tls|certificate"} == 0
+          for: 10m
+          labels:
+            severity: warning
+          annotations:
+            summary: "{{ $labels.probe }} on {{ $labels.instance }} has no valid certificate, or doesn't answer"
+            description: "It has expired, has another name, or is from another CA. Or the service is down. `openssl s_client -connect` there says which."

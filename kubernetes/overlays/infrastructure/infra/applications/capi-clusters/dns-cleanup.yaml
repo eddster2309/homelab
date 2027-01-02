@@ -1,0 +1,210 @@
+# The key for writing to IPA's DNS, for each cluster's <name>-dns and dns-cleanup below.
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: ipa-tsig-secret
+spec:
+  refreshInterval: "5m"
+  secretStoreRef:
+    name: vault-backend
+    kind: ClusterSecretStore
+  target:
+    name: ipa-tsig-secret
+  data:
+  - secretKey: rfc2136_tsig_secret
+    remoteRef:
+      key: external-dns/ipa-tsig
+      property: secret
+---
+# Removes the DNS records of a cluster as soon as it is gone (on-delete.sh runs dns-cleanup.sh):
+# its external-dns goes away with it.
+# A record is one of theirs if external-dns marked it with the owner "capi-<name>".
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: dns-cleanup
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: dns-cleanup
+rules:
+- apiGroups: [fluxcd.controlplane.io]
+  resources: [resourcesetinputproviders]
+  verbs: [list]
+- apiGroups: [cluster.x-k8s.io]
+  resources: [clusters]
+  verbs: [list]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: dns-cleanup
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: dns-cleanup
+subjects:
+- kind: ServiceAccount
+  name: dns-cleanup
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: dns-cleanup
+  annotations:
+    reloader.stakater.com/auto: "true"
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: dns-cleanup
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: dns-cleanup
+    spec:
+      serviceAccountName: dns-cleanup
+      terminationGracePeriodSeconds: 5
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+      - name: dns-cleanup
+        image: docker.io/nicolaka/netshoot:v0.17
+        command: [bash, /scripts/on-delete.sh, /scripts/dns-cleanup.sh]
+        env:
+        - name: TSIG_SECRET
+          valueFrom:
+            secretKeyRef:
+              name: ipa-tsig-secret
+              key: rfc2136_tsig_secret
+        # Fails when Kubernetes hasn't answered for 10 minutes.
+        livenessProbe:
+          exec:
+            command: [bash, -c, "(($(date +%s) - $(stat -c %Y /tmp/alive) < 600))"]
+          initialDelaySeconds: 600
+          periodSeconds: 60
+          timeoutSeconds: 5
+        securityContext:
+          allowPrivilegeEscalation: false
+          readOnlyRootFilesystem: true
+          capabilities:
+            drop: [ALL]
+        resources:
+          requests:
+            cpu: 10m
+            memory: 32Mi
+          limits:
+            memory: 128Mi
+        volumeMounts:
+        - name: scripts
+          mountPath: /scripts
+        - name: tmp
+          mountPath: /tmp
+      volumes:
+      - name: scripts
+        configMap:
+          name: capi-dns-cleanup
+      - name: tmp
+        emptyDir: {}
+---
+# Removes the TLS secret of a cluster as soon as it is gone (tls-cleanup.sh). Apart from dns-cleanup, which
+# holds the DNS key: this one may delete secrets. RBAC can't limit that to those with the label,
+# so its account could read and delete every secret here. The script asks for metadata only.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: tls-cleanup
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: tls-cleanup
+rules:
+- apiGroups: [""]
+  resources: [secrets]
+  verbs: [list, delete]
+- apiGroups: [fluxcd.controlplane.io]
+  resources: [resourcesetinputproviders]
+  verbs: [list]
+- apiGroups: [cluster.x-k8s.io]
+  resources: [clusters]
+  verbs: [list]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: tls-cleanup
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: tls-cleanup
+subjects:
+- kind: ServiceAccount
+  name: tls-cleanup
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: tls-cleanup
+  annotations:
+    reloader.stakater.com/auto: "true"
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: tls-cleanup
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: tls-cleanup
+    spec:
+      serviceAccountName: tls-cleanup
+      terminationGracePeriodSeconds: 5
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+      - name: tls-cleanup
+        image: docker.io/nicolaka/netshoot:v0.17
+        command: [bash, /scripts/on-delete.sh, /scripts/tls-cleanup.sh]
+        # Fails when Kubernetes hasn't answered for 10 minutes.
+        livenessProbe:
+          exec:
+            command: [bash, -c, "(($(date +%s) - $(stat -c %Y /tmp/alive) < 600))"]
+          initialDelaySeconds: 600
+          periodSeconds: 60
+          timeoutSeconds: 5
+        securityContext:
+          allowPrivilegeEscalation: false
+          readOnlyRootFilesystem: true
+          capabilities:
+            drop: [ALL]
+        resources:
+          requests:
+            cpu: 10m
+            memory: 32Mi
+          limits:
+            memory: 128Mi
+        volumeMounts:
+        - name: scripts
+          mountPath: /scripts
+        - name: tmp
+          mountPath: /tmp
+      volumes:
+      - name: scripts
+        configMap:
+          name: capi-tls-cleanup
+      - name: tmp
+        emptyDir: {}

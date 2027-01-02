@@ -1,0 +1,91 @@
+apiVersion: helm.toolkit.fluxcd.io/v2
+kind: HelmRelease
+metadata:
+  name: opensearch
+spec:
+  values:
+    # Single-node test instance. Data on longhorn-cache: disposable, and the
+    # security index re-seeds from secrets/security-config.yaml on a fresh PVC.
+    singleNode: true
+    opensearchJavaOpts: "-Xms1g -Xmx1g"
+    resources:
+      requests:
+        cpu: 250m
+        memory: 2Gi
+      limits:
+        memory: 3Gi
+    persistence:
+      # fsgroup-volume init container; the chart defaults to busybox:latest.
+      image: busybox
+      # renovate: datasource=docker depName=busybox
+      imageTag: 1.38.0
+      storageClass: longhorn-cache
+      size: 10Gi
+    extraEnvs:
+    # Certs come from cert-manager (pki.yaml), not the demo installer.
+    - name: DISABLE_INSTALL_DEMO_CONFIG
+      value: "true"
+    config:
+      opensearch.yml: |
+        cluster.name: opensearch-cluster
+        network.host: REDACTED_IP
+        plugins:
+          security:
+            ssl:
+              transport:
+                pemcert_filepath: certs/tls.crt
+                pemkey_filepath: certs/tls.key
+                pemtrustedcas_filepath: certs/ca.crt
+                enforce_hostname_verification: false
+              http:
+                enabled: true
+                pemcert_filepath: certs/tls.crt
+                pemkey_filepath: certs/tls.key
+                pemtrustedcas_filepath: certs/ca.crt
+            # Seeds .opendistro_security from the mounted yml files on first
+            # start only. Later changes need securityadmin.sh:
+            #   plugins/opensearch-security/tools/securityadmin.sh \
+            #     -cd config/opensearch-security -icl -nhnv \
+            #     -cacert config/admin-certs/ca.crt \
+            #     -cert config/admin-certs/tls.crt -key config/admin-certs/tls.key
+            allow_default_init_securityindex: true
+            authcz:
+              admin_dn:
+              - "CN=opensearch-admin"
+            nodes_dn:
+            - "CN=opensearch-cluster-master"
+            audit.type: internal_opensearch
+            enable_snapshot_restore_privilege: true
+            check_snapshot_restore_write_privileges: true
+            restapi:
+              roles_enabled: ["all_access", "security_rest_api_access"]
+    secretMounts:
+    - name: node-tls
+      secretName: opensearch-node-tls
+      path: /usr/share/opensearch/config/certs
+    - name: admin-tls
+      secretName: opensearch-admin-tls
+      path: /usr/share/opensearch/config/admin-certs
+    # One rendered secret, mounted file-by-file; the image keeps its default
+    # action_groups.yml and tenants.yml.
+    securityConfig:
+      enabled: true
+      configSecret: opensearch-security
+      internalUsersSecret: opensearch-security
+      rolesMappingSecret: opensearch-security
+      rolesSecret: opensearch-security
+    # Traefik talks HTTPS to 9200; the backend cert is from the private CA.
+    service:
+      annotations:
+        traefik.ingress.kubernetes.io/service.serversscheme: https
+        traefik.ingress.kubernetes.io/service.serverstransport: default-insecure-tls@kubernetescrd
+    # REST API. No forward-auth: the security plugin authenticates (basic auth
+    # for internal users, or an Authelia ID token as a bearer). TLS from the
+    # traefik TLSStore wildcard.
+    ingress:
+      enabled: true
+      ingressClassName: traefik
+      hosts:
+      - opensearch.0b.au
+    podAnnotations:
+      reloader.stakater.com/auto: "true"

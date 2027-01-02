@@ -1,0 +1,10 @@
+---
+apiVersion: notification.toolkit.fluxcd.io/v1
+kind: Provider
+metadata:
+  name: notify-from-longhorn
+  namespace: flux-system
+spec:
+  type: generic
+  # /hook/<sha256(receiver token + receiver name + namespace)>
+  address: http://webhook-receiver.flux-system.svc.cluster.local/hook/2edb49febeaf757a94cf68ffd54808e401e9fafedc5c26558872025247871c31

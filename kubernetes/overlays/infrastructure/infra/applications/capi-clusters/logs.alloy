@@ -1,0 +1,83 @@
+// Logs of one virtual cluster, read through its API server, so nothing runs in the cluster itself. Each cluster has
+// its own Alloy (resourceset.yaml), as one whose API server is missing or broken would stop a shared one.
+//
+// The labels are those that k8s-monitoring sets for the main cluster (../monitoring), with the cluster's own name in
+// "cluster". Logs of the control planes come from there too: their pods run on the main cluster.
+
+discovery.kubernetes "pods" {
+	role            = "pod"
+	kubeconfig_file = "/etc/kubeconfig/value"
+}
+
+discovery.relabel "pods" {
+	targets = discovery.kubernetes.pods.targets
+
+	rule {
+		source_labels = ["__meta_kubernetes_namespace"]
+		target_label  = "namespace"
+	}
+	// logs.grafana.com/pods.enabled: "false" on a pod turns its logs off.
+	rule {
+		source_labels = ["__meta_kubernetes_pod_annotation_logs_grafana_com_pods_enabled"]
+		regex         = "(false|no|skip)"
+		action        = "drop"
+	}
+
+	rule {
+		source_labels = ["__meta_kubernetes_pod_name"]
+		target_label  = "pod"
+	}
+
+	rule {
+		source_labels = ["__meta_kubernetes_pod_container_name"]
+		target_label  = "container"
+	}
+
+	rule {
+		source_labels = ["__meta_kubernetes_namespace", "__meta_kubernetes_pod_container_name"]
+		separator     = "/"
+		target_label  = "job"
+	}
+
+	rule {
+		source_labels = ["__meta_kubernetes_pod_label_app_kubernetes_io_name", "__meta_kubernetes_pod_container_name"]
+		separator     = ";"
+		regex         = "^(?:;*)?([^;]+).*$"
+		target_label  = "service_name"
+	}
+
+	rule {
+		source_labels = ["__meta_kubernetes_pod_label_app_kubernetes_io_name"]
+		regex         = "(.+)"
+		target_label  = "app_kubernetes_io_name"
+	}
+}
+
+loki.source.kubernetes "pods" {
+	targets    = discovery.relabel.pods.output
+	forward_to = [loki.write.loki.receiver]
+
+	client {
+		kubeconfig_file = "/etc/kubeconfig/value"
+	}
+}
+
+loki.source.kubernetes_events "events" {
+	job_name   = "integrations/kubernetes/eventhandler"
+	log_format = "logfmt"
+	forward_to = [loki.write.loki.receiver]
+
+	client {
+		kubeconfig_file = "/etc/kubeconfig/value"
+	}
+}
+
+loki.write "loki" {
+	endpoint {
+		url = "http://loki-gateway.monitoring.svc.cluster.local:80/loki/api/v1/push"
+	}
+	external_labels = {
+		"cluster"          = sys.env("CLUSTER"),
+		"k8s_cluster_name" = sys.env("CLUSTER"),
+	}
+}

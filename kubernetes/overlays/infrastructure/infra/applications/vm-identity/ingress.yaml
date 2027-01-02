@@ -1,0 +1,41 @@
+# https://vm-identity.internal, for the forwarders on the Proxmox hosts only.
+#
+# Traefik passes the connection through by SNI and the signer ends TLS itself. If Traefik
+# checked the client certificate, it would hand on the name in a header, which any pod
+# that reaches the signer could forge.
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: vm-identity
+spec:
+  secretName: vm-identity-tls
+  dnsNames:
+    - vm-identity.internal
+  privateKey:
+    # The only type IPA's ACME profile accepts.
+    algorithm: RSA
+    size: 2048
+    rotationPolicy: Always
+  issuerRef:
+    kind: ClusterIssuer
+    name: ipa-acme
+---
+apiVersion: traefik.io/v1alpha1
+kind: IngressRouteTCP
+metadata:
+  name: vm-identity
+  annotations:
+    # external-dns only makes a record for a route that names its target.
+    external-dns.kubernetes.io/hostname: vm-identity.internal
+    external-dns.kubernetes.io/target: "REDACTED_IP"
+spec:
+  entryPoints:
+    # Not websecure-pub, so edge01's tunnel can't reach it.
+    - websecure
+  routes:
+    - match: HostSNI(`vm-identity.internal`)
+      services:
+        - name: vm-identity
+          port: 8443
+  tls:
+    passthrough: true

@@ -1,0 +1,140 @@
+# Revokes the client certificates of VMs that were deleted in Proxmox. See vm_prune.py in GitLab
+# homelab/vm-identity.
+#
+# Vault's role vm-pruner (garage: vault/terraform/configure/kubernetes.tf) is for this account.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: vm-cert-prune
+---
+# For Vault to ask the API server about the pod's token: see rbac.yaml.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: vm-cert-prune-auth-delegator
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: system:auth-delegator
+subjects:
+  - kind: ServiceAccount
+    name: vm-cert-prune
+    namespace: vm-identity
+---
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: vm-cert-prune
+spec:
+  schedule: "*/10 * * * *"
+  concurrencyPolicy: Forbid
+  startingDeadlineSeconds: 300
+  successfulJobsHistoryLimit: 1
+  # A failed Job fires KubeJobFailed for as long as it exists: see host-prune.yaml.
+  failedJobsHistoryLimit: 2
+  jobTemplate:
+    spec:
+      backoffLimit: 2
+      # Less than Vault's token lasts, and than the time until the next run.
+      activeDeadlineSeconds: 540
+      ttlSecondsAfterFinished: 3600
+      # Too many VMs are gone at once. Trying again wouldn't change that, and the alert
+      # VmCertPruneLimit goes by a Job that failed at the first try.
+      podFailurePolicy:
+        rules:
+          - action: FailJob
+            onExitCodes:
+              containerName: vm-cert-prune
+              operator: In
+              values: [3]
+      template:
+        metadata:
+          labels:
+            app: vm-cert-prune
+        spec:
+          serviceAccountName: vm-cert-prune
+          restartPolicy: Never
+          imagePullSecrets:
+            - name: vm-identity-registry
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 1000
+            runAsGroup: 1000
+            fsGroup: 1000
+            seccompProfile:
+              type: RuntimeDefault
+          containers:
+            - name: vm-cert-prune
+              # Same image and tag as in deployment.yaml; Renovate bumps all five
+              image: registry.git.0b.au/homelab/vm-identity/signer:1.0.12
+              command: [python, /app/vm_prune.py]
+              args: [/etc/vm-identity/vm-prune.json]
+              securityContext:
+                readOnlyRootFilesystem: true
+                allowPrivilegeEscalation: false
+                capabilities:
+                  drop: [ALL]
+              volumeMounts:
+                - name: config
+                  mountPath: /etc/vm-identity
+                  readOnly: true
+                - name: proxmox
+                  mountPath: /etc/vm-identity-proxmox
+                  readOnly: true
+                - name: ipa-ca
+                  mountPath: /etc/ssl/ipa
+                  readOnly: true
+              resources:
+                requests:
+                  cpu: 20m
+                  memory: 64Mi
+                limits:
+                  memory: 256Mi
+          volumes:
+            - name: config
+              configMap:
+                name: vm-identity
+            - name: proxmox
+              secret:
+                secretName: vm-identity-proxmox
+                defaultMode: 0440
+            - name: ipa-ca
+              configMap:
+                name: ipa-ca
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: vm-cert-prune
+spec:
+  podSelector:
+    matchLabels:
+      app: vm-cert-prune
+  policyTypes: [Ingress, Egress]
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+          podSelector:
+            matchLabels:
+              k8s-app: kube-dns
+      ports:
+        - port: 53
+          protocol: UDP
+        - port: 53
+          protocol: TCP
+    # vault.internal
+    - to:
+        - ipBlock:
+            cidr: REDACTED_IP/32
+      ports:
+        - port: 443
+          protocol: TCP
+    # hydrogen, the Proxmox API: see netpol.yaml
+    - to:
+        - ipBlock:
+            cidr: REDACTED_IP/32
+      ports:
+        - port: 443
+          protocol: TCP

@@ -1,0 +1,921 @@
+# DSL line stats from exporters/draytek, next to the speed test and WAN traffic.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: grafana-dashboards-configmap-dsl-line
+  labels:
+    grafana_dashboard: "1"
+  annotations:
+    grafana_folder: Network
+data:
+  dsl-line.json: |-
+    {
+      "title": "DSL line",
+      "uid": "dsl-line",
+      "tags": [
+        "network",
+        "dsl"
+      ],
+      "timezone": "",
+      "editable": true,
+      "time": {
+        "from": "now-24h",
+        "to": "now"
+      },
+      "refresh": "1m",
+      "schemaVersion": 39,
+      "graphTooltip": 1,
+      "links": [
+        {
+          "title": "Modem",
+          "type": "link",
+          "url": "https://REDACTED_IP",
+          "targetBlank": true,
+          "icon": "external link"
+        }
+      ],
+      "templating": {
+        "list": []
+      },
+      "annotations": {
+        "list": []
+      },
+      "panels": [
+        {
+          "id": 1,
+          "type": "stat",
+          "title": "Line",
+          "description": "In sync when the modem reports a downstream rate.",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "P4169E866C3094E38"
+          },
+          "gridPos": {
+            "x": 0,
+            "y": 0,
+            "w": 4,
+            "h": 4
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "expr": "(draytek_downstream_actual_bps > bool 0) and draytek_up == 1",
+              "legendFormat": "",
+              "datasource": {
+                "type": "prometheus",
+                "uid": "P4169E866C3094E38"
+              }
+            }
+          ],
+          "fieldConfig": {
+            "defaults": {
+              "unit": "none",
+              "mappings": [
+                {
+                  "type": "value",
+                  "options": {
+                    "0": {
+                      "text": "Down",
+                      "color": "red"
+                    },
+                    "1": {
+                      "text": "In sync",
+                      "color": "green"
+                    }
+                  }
+                }
+              ]
+            },
+            "overrides": []
+          },
+          "options": {
+            "reduceOptions": {
+              "calcs": [
+                "lastNotNull"
+              ]
+            },
+            "colorMode": "value",
+            "graphMode": "none"
+          }
+        },
+        {
+          "id": 2,
+          "type": "stat",
+          "title": "Sync rate down",
+          "description": "",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "P4169E866C3094E38"
+          },
+          "gridPos": {
+            "x": 4,
+            "y": 0,
+            "w": 4,
+            "h": 4
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "expr": "draytek_downstream_actual_bps",
+              "legendFormat": "",
+              "datasource": {
+                "type": "prometheus",
+                "uid": "P4169E866C3094E38"
+              }
+            }
+          ],
+          "fieldConfig": {
+            "defaults": {
+              "unit": "bps",
+              "color": {
+                "mode": "fixed",
+                "fixedColor": "text"
+              }
+            },
+            "overrides": []
+          },
+          "options": {
+            "reduceOptions": {
+              "calcs": [
+                "lastNotNull"
+              ]
+            },
+            "colorMode": "value",
+            "graphMode": "none"
+          }
+        },
+        {
+          "id": 3,
+          "type": "stat",
+          "title": "Sync rate up",
+          "description": "",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "P4169E866C3094E38"
+          },
+          "gridPos": {
+            "x": 8,
+            "y": 0,
+            "w": 4,
+            "h": 4
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "expr": "draytek_upstream_actual_bps",
+              "legendFormat": "",
+              "datasource": {
+                "type": "prometheus",
+                "uid": "P4169E866C3094E38"
+              }
+            }
+          ],
+          "fieldConfig": {
+            "defaults": {
+              "unit": "bps",
+              "color": {
+                "mode": "fixed",
+                "fixedColor": "text"
+              }
+            },
+            "overrides": []
+          },
+          "options": {
+            "reduceOptions": {
+              "calcs": [
+                "lastNotNull"
+              ]
+            },
+            "colorMode": "value",
+            "graphMode": "none"
+          }
+        },
+        {
+          "id": 4,
+          "type": "stat",
+          "title": "Noise margin down",
+          "description": "Alerts below 4 dB.",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "P4169E866C3094E38"
+          },
+          "gridPos": {
+            "x": 12,
+            "y": 0,
+            "w": 4,
+            "h": 4
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "expr": "draytek_downstream_snr_margin_db",
+              "legendFormat": "",
+              "datasource": {
+                "type": "prometheus",
+                "uid": "P4169E866C3094E38"
+              }
+            }
+          ],
+          "fieldConfig": {
+            "defaults": {
+              "unit": "dB",
+              "thresholds": {
+                "mode": "absolute",
+                "steps": [
+                  {
+                    "color": "red",
+                    "value": null
+                  },
+                  {
+                    "color": "orange",
+                    "value": 4
+                  },
+                  {
+                    "color": "green",
+                    "value": 5.5
+                  }
+                ]
+              }
+            },
+            "overrides": []
+          },
+          "options": {
+            "reduceOptions": {
+              "calcs": [
+                "lastNotNull"
+              ]
+            },
+            "colorMode": "value",
+            "graphMode": "none"
+          }
+        },
+        {
+          "id": 5,
+          "type": "stat",
+          "title": "Noise margin up",
+          "description": "Alerts below 4 dB.",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "P4169E866C3094E38"
+          },
+          "gridPos": {
+            "x": 16,
+            "y": 0,
+            "w": 4,
+            "h": 4
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "expr": "draytek_upstream_snr_margin_db",
+              "legendFormat": "",
+              "datasource": {
+                "type": "prometheus",
+                "uid": "P4169E866C3094E38"
+              }
+            }
+          ],
+          "fieldConfig": {
+            "defaults": {
+              "unit": "dB",
+              "thresholds": {
+                "mode": "absolute",
+                "steps": [
+                  {
+                    "color": "red",
+                    "value": null
+                  },
+                  {
+                    "color": "orange",
+                    "value": 4
+                  },
+                  {
+                    "color": "green",
+                    "value": 5.5
+                  }
+                ]
+              }
+            },
+            "overrides": []
+          },
+          "options": {
+            "reduceOptions": {
+              "calcs": [
+                "lastNotNull"
+              ]
+            },
+            "colorMode": "value",
+            "graphMode": "none"
+          }
+        },
+        {
+          "id": 6,
+          "type": "stat",
+          "title": "Seconds with errors",
+          "description": "In the time range, both directions.",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "P4169E866C3094E38"
+          },
+          "gridPos": {
+            "x": 20,
+            "y": 0,
+            "w": 4,
+            "h": 4
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "expr": "sum(increase(draytek_near_end_errored_seconds_total[$__range])) + sum(increase(draytek_far_end_errored_seconds_total[$__range]))",
+              "legendFormat": "",
+              "datasource": {
+                "type": "prometheus",
+                "uid": "P4169E866C3094E38"
+              }
+            }
+          ],
+          "fieldConfig": {
+            "defaults": {
+              "unit": "s",
+              "decimals": 0,
+              "thresholds": {
+                "mode": "absolute",
+                "steps": [
+                  {
+                    "color": "green",
+                    "value": null
+                  },
+                  {
+                    "color": "orange",
+                    "value": 60
+                  },
+                  {
+                    "color": "red",
+                    "value": 600
+                  }
+                ]
+              }
+            },
+            "overrides": []
+          },
+          "options": {
+            "reduceOptions": {
+              "calcs": [
+                "lastNotNull"
+              ]
+            },
+            "colorMode": "value",
+            "graphMode": "none"
+          }
+        },
+        {
+          "id": 7,
+          "type": "timeseries",
+          "title": "Download",
+          "description": "What the line could do, what it is synced at, what the speed test got, and the traffic on the WAN port.",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "P4169E866C3094E38"
+          },
+          "gridPos": {
+            "x": 0,
+            "y": 4,
+            "w": 12,
+            "h": 9
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "expr": "draytek_downstream_attainable_bps",
+              "legendFormat": "Attainable",
+              "datasource": {
+                "type": "prometheus",
+                "uid": "P4169E866C3094E38"
+              }
+            },
+            {
+              "refId": "B",
+              "expr": "draytek_downstream_actual_bps",
+              "legendFormat": "Sync rate",
+              "datasource": {
+                "type": "prometheus",
+                "uid": "P4169E866C3094E38"
+              }
+            },
+            {
+              "refId": "C",
+              "expr": "last_over_time(speedtest_download_megabits_per_second[30m]) * 1e6",
+              "legendFormat": "Speed test",
+              "datasource": {
+                "type": "prometheus",
+                "uid": "P4169E866C3094E38"
+              }
+            },
+            {
+              "refId": "D",
+              "expr": "rate(node_network_receive_bytes_total{job=\"opnsense\",device=\"ix0\"}[$__rate_interval]) * 8",
+              "legendFormat": "WAN traffic",
+              "datasource": {
+                "type": "prometheus",
+                "uid": "P4169E866C3094E38"
+              }
+            }
+          ],
+          "fieldConfig": {
+            "defaults": {
+              "unit": "bps",
+              "min": 0,
+              "custom": {
+                "fillOpacity": 0,
+                "lineWidth": 2
+              }
+            },
+            "overrides": []
+          },
+          "options": {
+            "legend": {
+              "displayMode": "table",
+              "placement": "bottom",
+              "calcs": [
+                "min",
+                "mean",
+                "lastNotNull"
+              ]
+            },
+            "tooltip": {
+              "mode": "multi"
+            }
+          }
+        },
+        {
+          "id": 8,
+          "type": "timeseries",
+          "title": "Upload",
+          "description": "What the line could do, what it is synced at, what the speed test got, and the traffic on the WAN port.",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "P4169E866C3094E38"
+          },
+          "gridPos": {
+            "x": 12,
+            "y": 4,
+            "w": 12,
+            "h": 9
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "expr": "draytek_upstream_attainable_bps",
+              "legendFormat": "Attainable",
+              "datasource": {
+                "type": "prometheus",
+                "uid": "P4169E866C3094E38"
+              }
+            },
+            {
+              "refId": "B",
+              "expr": "draytek_upstream_actual_bps",
+              "legendFormat": "Sync rate",
+              "datasource": {
+                "type": "prometheus",
+                "uid": "P4169E866C3094E38"
+              }
+            },
+            {
+              "refId": "C",
+              "expr": "last_over_time(speedtest_upload_megabits_per_second[30m]) * 1e6",
+              "legendFormat": "Speed test",
+              "datasource": {
+                "type": "prometheus",
+                "uid": "P4169E866C3094E38"
+              }
+            },
+            {
+              "refId": "D",
+              "expr": "rate(node_network_transmit_bytes_total{job=\"opnsense\",device=\"ix0\"}[$__rate_interval]) * 8",
+              "legendFormat": "WAN traffic",
+              "datasource": {
+                "type": "prometheus",
+                "uid": "P4169E866C3094E38"
+              }
+            }
+          ],
+          "fieldConfig": {
+            "defaults": {
+              "unit": "bps",
+              "min": 0,
+              "custom": {
+                "fillOpacity": 0,
+                "lineWidth": 2
+              }
+            },
+            "overrides": []
+          },
+          "options": {
+            "legend": {
+              "displayMode": "table",
+              "placement": "bottom",
+              "calcs": [
+                "min",
+                "mean",
+                "lastNotNull"
+              ]
+            },
+            "tooltip": {
+              "mode": "multi"
+            }
+          }
+        },
+        {
+          "id": 9,
+          "type": "timeseries",
+          "title": "Noise margin",
+          "description": "How far the signal is above the noise the line can tolerate.",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "P4169E866C3094E38"
+          },
+          "gridPos": {
+            "x": 0,
+            "y": 13,
+            "w": 12,
+            "h": 8
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "expr": "draytek_downstream_snr_margin_db",
+              "legendFormat": "Down",
+              "datasource": {
+                "type": "prometheus",
+                "uid": "P4169E866C3094E38"
+              }
+            },
+            {
+              "refId": "B",
+              "expr": "draytek_upstream_snr_margin_db",
+              "legendFormat": "Up",
+              "datasource": {
+                "type": "prometheus",
+                "uid": "P4169E866C3094E38"
+              }
+            }
+          ],
+          "fieldConfig": {
+            "defaults": {
+              "unit": "dB",
+              "custom": {
+                "fillOpacity": 0,
+                "lineWidth": 2
+              }
+            },
+            "overrides": []
+          },
+          "options": {
+            "legend": {
+              "displayMode": "table",
+              "placement": "bottom",
+              "calcs": [
+                "min",
+                "mean",
+                "lastNotNull"
+              ]
+            },
+            "tooltip": {
+              "mode": "multi"
+            }
+          }
+        },
+        {
+          "id": 10,
+          "type": "timeseries",
+          "title": "Attenuation",
+          "description": "Signal lost along the cable. A step change means the cable or a joint changed.",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "P4169E866C3094E38"
+          },
+          "gridPos": {
+            "x": 12,
+            "y": 13,
+            "w": 12,
+            "h": 8
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "expr": "draytek_near_end_attenuation_db",
+              "legendFormat": "Near end (modem)",
+              "datasource": {
+                "type": "prometheus",
+                "uid": "P4169E866C3094E38"
+              }
+            },
+            {
+              "refId": "B",
+              "expr": "draytek_far_end_attenuation_db",
+              "legendFormat": "Far end (exchange or node)",
+              "datasource": {
+                "type": "prometheus",
+                "uid": "P4169E866C3094E38"
+              }
+            }
+          ],
+          "fieldConfig": {
+            "defaults": {
+              "unit": "dB",
+              "custom": {
+                "fillOpacity": 0,
+                "lineWidth": 2
+              }
+            },
+            "overrides": []
+          },
+          "options": {
+            "legend": {
+              "displayMode": "table",
+              "placement": "bottom",
+              "calcs": [
+                "min",
+                "mean",
+                "lastNotNull"
+              ]
+            },
+            "tooltip": {
+              "mode": "multi"
+            }
+          }
+        },
+        {
+          "id": 11,
+          "type": "timeseries",
+          "title": "Uncorrected errors",
+          "description": "CRC errors: data lost on the line.",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "P4169E866C3094E38"
+          },
+          "gridPos": {
+            "x": 0,
+            "y": 21,
+            "w": 12,
+            "h": 8
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "expr": "increase(draytek_near_end_crc_errors_total[$__rate_interval])",
+              "legendFormat": "Near end",
+              "datasource": {
+                "type": "prometheus",
+                "uid": "P4169E866C3094E38"
+              }
+            },
+            {
+              "refId": "B",
+              "expr": "increase(draytek_far_end_crc_errors_total[$__rate_interval])",
+              "legendFormat": "Far end",
+              "datasource": {
+                "type": "prometheus",
+                "uid": "P4169E866C3094E38"
+              }
+            }
+          ],
+          "fieldConfig": {
+            "defaults": {
+              "unit": "short",
+              "min": 0,
+              "custom": {
+                "fillOpacity": 0,
+                "lineWidth": 2
+              }
+            },
+            "overrides": []
+          },
+          "options": {
+            "legend": {
+              "displayMode": "table",
+              "placement": "bottom",
+              "calcs": [
+                "min",
+                "mean",
+                "lastNotNull"
+              ]
+            },
+            "tooltip": {
+              "mode": "multi"
+            }
+          }
+        },
+        {
+          "id": 12,
+          "type": "timeseries",
+          "title": "Corrected errors",
+          "description": "Errors repaired without losing data.",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "P4169E866C3094E38"
+          },
+          "gridPos": {
+            "x": 12,
+            "y": 21,
+            "w": 12,
+            "h": 8
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "expr": "increase(draytek_near_end_reed_solomon_forward_error_corrections_total[$__rate_interval])",
+              "legendFormat": "Near end",
+              "datasource": {
+                "type": "prometheus",
+                "uid": "P4169E866C3094E38"
+              }
+            },
+            {
+              "refId": "B",
+              "expr": "increase(draytek_far_end_reed_solomon_forward_error_corrections_total[$__rate_interval])",
+              "legendFormat": "Far end",
+              "datasource": {
+                "type": "prometheus",
+                "uid": "P4169E866C3094E38"
+              }
+            }
+          ],
+          "fieldConfig": {
+            "defaults": {
+              "unit": "short",
+              "min": 0,
+              "custom": {
+                "fillOpacity": 0,
+                "lineWidth": 2
+              }
+            },
+            "overrides": []
+          },
+          "options": {
+            "legend": {
+              "displayMode": "table",
+              "placement": "bottom",
+              "calcs": [
+                "min",
+                "mean",
+                "lastNotNull"
+              ]
+            },
+            "tooltip": {
+              "mode": "multi"
+            }
+          }
+        },
+        {
+          "id": 13,
+          "type": "timeseries",
+          "title": "Bad seconds",
+          "description": "Errored, severely errored and unavailable seconds.",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "P4169E866C3094E38"
+          },
+          "gridPos": {
+            "x": 0,
+            "y": 29,
+            "w": 12,
+            "h": 8
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "expr": "increase(draytek_near_end_errored_seconds_total[$__rate_interval])",
+              "legendFormat": "Errored, near end",
+              "datasource": {
+                "type": "prometheus",
+                "uid": "P4169E866C3094E38"
+              }
+            },
+            {
+              "refId": "B",
+              "expr": "increase(draytek_far_end_errored_seconds_total[$__rate_interval])",
+              "legendFormat": "Errored, far end",
+              "datasource": {
+                "type": "prometheus",
+                "uid": "P4169E866C3094E38"
+              }
+            },
+            {
+              "refId": "C",
+              "expr": "increase(draytek_near_end_severely_errored_seconds_total[$__rate_interval])",
+              "legendFormat": "Severely errored, near end",
+              "datasource": {
+                "type": "prometheus",
+                "uid": "P4169E866C3094E38"
+              }
+            },
+            {
+              "refId": "D",
+              "expr": "increase(draytek_far_end_severely_errored_seconds_total[$__rate_interval])",
+              "legendFormat": "Severely errored, far end",
+              "datasource": {
+                "type": "prometheus",
+                "uid": "P4169E866C3094E38"
+              }
+            },
+            {
+              "refId": "E",
+              "expr": "increase(draytek_near_end_unavailable_seconds_total[$__rate_interval])",
+              "legendFormat": "Unavailable, near end",
+              "datasource": {
+                "type": "prometheus",
+                "uid": "P4169E866C3094E38"
+              }
+            },
+            {
+              "refId": "F",
+              "expr": "increase(draytek_far_end_unavailable_seconds_total[$__rate_interval])",
+              "legendFormat": "Unavailable, far end",
+              "datasource": {
+                "type": "prometheus",
+                "uid": "P4169E866C3094E38"
+              }
+            }
+          ],
+          "fieldConfig": {
+            "defaults": {
+              "unit": "s",
+              "min": 0,
+              "custom": {
+                "fillOpacity": 0,
+                "lineWidth": 2
+              }
+            },
+            "overrides": []
+          },
+          "options": {
+            "legend": {
+              "displayMode": "table",
+              "placement": "bottom",
+              "calcs": [
+                "min",
+                "mean",
+                "lastNotNull"
+              ]
+            },
+            "tooltip": {
+              "mode": "multi"
+            }
+          }
+        },
+        {
+          "id": 14,
+          "type": "timeseries",
+          "title": "Ping loss",
+          "description": "Failed pings over 15 minutes.",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "P4169E866C3094E38"
+          },
+          "gridPos": {
+            "x": 12,
+            "y": 29,
+            "w": 12,
+            "h": 8
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "expr": "1 - avg_over_time(probe_success{job=\"blackbox-icmp\",instance=~\"REDACTED_IP|REDACTED_IP\"}[15m])",
+              "legendFormat": "{{instance}}",
+              "datasource": {
+                "type": "prometheus",
+                "uid": "P4169E866C3094E38"
+              }
+            }
+          ],
+          "fieldConfig": {
+            "defaults": {
+              "unit": "percentunit",
+              "min": 0,
+              "custom": {
+                "fillOpacity": 0,
+                "lineWidth": 2
+              }
+            },
+            "overrides": []
+          },
+          "options": {
+            "legend": {
+              "displayMode": "table",
+              "placement": "bottom",
+              "calcs": [
+                "min",
+                "mean",
+                "lastNotNull"
+              ]
+            },
+            "tooltip": {
+              "mode": "multi"
+            }
+          }
+        }
+      ]
+    }

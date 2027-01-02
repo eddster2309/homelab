@@ -1,0 +1,10 @@
+# For the Proxmox CSI driver's node plugin, which is privileged. Made here and not by its
+# chart, for these labels. The controller and its token stay on the main cluster.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: csi-proxmox
+  labels:
+    pod-security.kubernetes.io/enforce: privileged
+    pod-security.kubernetes.io/audit: baseline
+    pod-security.kubernetes.io/warn: baseline

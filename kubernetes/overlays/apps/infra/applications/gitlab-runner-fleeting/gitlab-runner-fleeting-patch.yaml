@@ -1,0 +1,217 @@
+apiVersion: helm.toolkit.fluxcd.io/v2
+kind: HelmRelease
+metadata:
+  name: gitlab-runner-fleeting
+spec:
+  values:
+    # A GitLab Runner with the Proxmox fleeting plugin baked in at
+    # /usr/local/bin/fleeting-plugin-proxmox, built from
+    # jack/fleeting-plugin-proxmox. Pinned to a commit rather than :latest so a
+    # rebuild of the plugin does not roll out unreviewed — bump this tag to
+    # deploy a new build. The Harbor `gitlab` project is public, so no pull
+    # secret is needed.
+    image:
+      registry: harbor.0b.au
+      image: gitlab/jack/fleeting-plugin-proxmox/gitlab-runner
+      tag: 9e04d3f6
+
+    gitlabUrl: https://git.0b.au
+
+    # The chart defaults to runAsUser 100 / fsGroup 65533, which suit the
+    # Alpine image it normally deploys. This image is built FROM
+    # gitlab/gitlab-runner, the Ubuntu-based one, where the gitlab-runner user
+    # and /home/gitlab-runner are uid/gid 999 — as uid 100 the entrypoint
+    # cannot create its working directory and the container exits immediately.
+    podSecurityContext:
+      runAsUser: 999
+      fsGroup: 999
+
+    # max_instances (3) x capacity_per_instance (1). Raising this without
+    # raising the autoscaler limits below just queues jobs on the manager.
+    concurrent: 3
+
+    # Never run two managers at once. The plugin treats any VM in the pool it
+    # does not know about as abandoned and destroys it, so during a rolling
+    # update the outgoing and incoming pods delete each other's instances and
+    # the pool thrashes. Recreate makes the old pod go away first.
+    strategy:
+      type: Recreate
+
+    # The plugin holds each instance's generated SSH key only in memory, so a
+    # restart orphans every running VM. Draining rather than killing keeps that
+    # to a minimum. Well under the chart's 1h default, because with Recreate
+    # this is downtime: no new manager starts until the old one is gone, and a
+    # wedged job would otherwise hold the rollout for the full hour.
+    terminationGracePeriodSeconds: 600
+
+    # A `glrt-` authentication token created against runner id 2111. The chart
+    # reads it from /secrets/runner-token in this secret.
+    runners:
+      secret: gitlab-runner-fleeting-token
+      name: proxmox-fleeting
+      executor: docker-autoscaler
+      # Projected at /secrets; the chart entrypoint turns accesskey/secretkey
+      # into CACHE_S3_ACCESS_KEY/CACHE_S3_SECRET_KEY for the cache below.
+      cache:
+        secretName: gitlab-runner-fleeting-cache
+      config: |
+        [[runners]]
+          # Download cache (cache.0b.au) for every job: these variables cover Go,
+          # pip/uv and npm/yarn, and are what the basics docker-build component passes
+          # to BuildKit as build-args. pre_build_script below covers apt/apk/dnf, cargo
+          # and Terraform. A job or project sets DLCACHE=off to opt out.
+          environment = [
+            "HARBOR_HOST=harbor.0b.au",
+            "DLCACHE_URL=https://cache.0b.au",
+            "GOPROXY=https://cache.0b.au/golang,direct",
+            "GOSUMDB=sum.golang.org https://cache.0b.au/sum.golang.org",
+            "GOPRIVATE=git.0b.au",
+            "PIP_INDEX_URL=https://cache.0b.au/pypi/",
+            "UV_DEFAULT_INDEX=https://cache.0b.au/pypi/",
+            "npm_config_registry=https://cache.0b.au/npm/",
+            "YARN_NPM_REGISTRY_SERVER=https://cache.0b.au/npm/",
+          ]
+          pre_build_script = '''
+          # dlcache: point package managers at the download cache (https://cache.0b.au).
+          # Opt out per job or project with the variable DLCACHE=off. Never fails a job.
+          # KEEP IN SYNC with the copy in the other runner config: gitlab/gitlab-patch.yaml
+          # and gitlab-runner-fleeting/gitlab-runner-fleeting-patch.yaml.
+          dlcache_setup() {
+            if [ "${DLCACHE:-}" = "off" ]; then
+              unset DLCACHE_URL GOPROXY GOSUMDB GOPRIVATE PIP_INDEX_URL UV_DEFAULT_INDEX npm_config_registry YARN_NPM_REGISTRY_SERVER
+              echo "dlcache: off"
+              return 0
+            fi
+            [ -n "${DLCACHE_URL:-}" ] || return 0
+            dlc_done="env"
+            # OS package sources: only as root; images running as another user keep theirs
+            if [ "$(id -u 2>/dev/null)" = "0" ]; then
+              # apt: /debian and /debian-security are cache aliases with the same paths
+              for f in /etc/apt/sources.list /etc/apt/sources.list.d/*.list /etc/apt/sources.list.d/*.sources; do
+                if [ -f "$f" ] && grep -qE 'https?://(deb|security)\.debian\.org/' "$f"; then
+                  sed -i -E "s#https?://(deb|security)\.debian\.org/#$DLCACHE_URL/#g" "$f" && dlc_apt=1
+                fi
+              done
+              if [ -n "${dlc_apt:-}" ]; then
+                # -slim images have no CA bundle; apt still checks the InRelease signatures
+                if [ ! -s /etc/ssl/certs/ca-certificates.crt ]; then
+                  echo "Acquire::https::${DLCACHE_URL#https://}::Verify-Peer \"false\";" > /etc/apt/apt.conf.d/99dlcache
+                fi
+                dlc_done="$dlc_done apt"
+              fi
+              # apk: /alpine alias
+              if [ -f /etc/apk/repositories ] && grep -qE 'https?://dl-cdn\.alpinelinux\.org/' /etc/apk/repositories; then
+                sed -i -E "s#https?://dl-cdn\.alpinelinux\.org/#$DLCACHE_URL/#g" /etc/apk/repositories && dlc_done="$dlc_done apk"
+              fi
+              # dnf: the stock repo files carry the right path as a commented baseurl
+              for f in /etc/yum.repos.d/fedora.repo /etc/yum.repos.d/fedora-updates.repo; do
+                if [ -f "$f" ] && grep -q '^metalink=' "$f"; then
+                  sed -i -e 's/^metalink=/#metalink=/' -e "s#^\#baseurl=http://download.example/pub/fedora/linux#baseurl=$DLCACHE_URL/fedora#" "$f" && dlc_dnf=1
+                fi
+              done
+              [ -n "${dlc_dnf:-}" ] && dlc_done="$dlc_done dnf"
+            fi
+            # cargo: source replacement for crates.io, unless the image already has one
+            dlc_cargo="${CARGO_HOME:-$HOME/.cargo}"
+            if command -v cargo >/dev/null 2>&1 && ! grep -qs '^\[source\.crates-io\]' "$dlc_cargo/config.toml"; then
+              mkdir -p "$dlc_cargo" && printf '\n[source.crates-io]\nreplace-with = "dlcache"\n[source.dlcache]\nregistry = "sparse+%s/cargo/"\n' "$DLCACHE_URL" >> "$dlc_cargo/config.toml" && dlc_done="$dlc_done cargo"
+            fi
+            # Terraform/OpenTofu: provider registries through the cache, unless configured
+            if [ -z "${TF_CLI_CONFIG_FILE:-}" ] && [ ! -e "$HOME/.terraformrc" ] && { command -v terraform || command -v tofu; } >/dev/null 2>&1; then
+              printf 'host "registry.terraform.io" {\n  services = { "providers.v1" = "%s/terraform/v1/providers/" }\n}\nhost "registry.opentofu.org" {\n  services = { "providers.v1" = "%s/opentofu/v1/providers/" }\n}\n' "$DLCACHE_URL" "$DLCACHE_URL" > /tmp/dlcache.tfrc && export TF_CLI_CONFIG_FILE=/tmp/dlcache.tfrc && dlc_done="$dlc_done terraform"
+            fi
+            echo "dlcache: $dlc_done"
+          }
+          dlcache_setup || true
+          unset -f dlcache_setup 2>/dev/null || true
+          '''
+
+          # Jobs run in Docker on the cloned VM, so `image:` in .gitlab-ci.yml
+          # works as it does on the in-cluster runner. Template 2004 ships
+          # Docker Engine and adds the cloud-init user to the `docker` group at
+          # boot, before logins are allowed, which is what makes the socket
+          # reachable over SSH.
+          [runners.docker]
+            image = "harbor.0b.au/dockerio/library/debian:bookworm-slim"
+            privileged = false
+
+          # Distributed cache on versitygw, same bucket as the in-cluster
+          # runner. Path keeps this runner's objects distinct from theirs;
+          # Shared means cache keys must stay distinct across projects.
+          [runners.cache]
+            Type = "s3"
+            Path = "fleeting"
+            Shared = true
+            [runners.cache.s3]
+              ServerAddress = "s3.0b.au"
+              BucketName = "rke-gitlab-runner-cache"
+              BucketLocation = "us-east-1"
+              Insecure = false
+
+          [runners.autoscaler]
+            plugin = "/usr/local/bin/fleeting-plugin-proxmox"
+            # One job per VM, and a VM is reused for up to 10 jobs before being
+            # replaced. Jobs are containerised, so reuse is safe; the cap just
+            # bounds drift on a long-lived instance.
+            capacity_per_instance = 1
+            max_use_count = 10
+            max_instances = 3
+
+            [runners.autoscaler.plugin_config]
+              # 443, which hydrogen redirects to 8006: the firewall blocks 8006 from the cluster.
+              url = "https://REDACTED_IP"
+              # Proxmox serves its own CA ("PVE Cluster Manager CA"), which is
+              # not the IPA CA the ca-certs component installs, so the chain
+              # cannot be verified from in-cluster.
+              insecure_skip_tls_verify = true
+              pool = "fleeting"
+              # `storage` is deliberately unset: omitting it gives a linked
+              # clone off template 2004's base disks, which is far faster and
+              # cheaper than a full clone onto local-zfs.
+              template_id = 2004
+              max_instances = 3
+              instance_network_interface = "eth0"
+              # The plugin generates a throwaway ed25519 key per instance and
+              # provisions this user through cloud-init, so no credentials are
+              # baked into the template and connector_config carries none.
+              cloud_init_username = "fleeting"
+              # Template 2004 is already current; upgrading on every first boot
+              # would add minutes to each clone.
+              cloud_init_package_upgrade = false
+
+            [runners.autoscaler.connector_config]
+              os = "linux"
+              arch = "amd64"
+              protocol = "ssh"
+
+            [[runners.autoscaler.policy]]
+              # Keep one VM warm so back-to-back pipelines skip the clone and
+              # boot; after 20m idle it is destroyed.
+              idle_count = 1
+              idle_time = "20m"
+              # Explicit only to satisfy the runner's config schema, which
+              # rejects a null here and logs a validation warning on every
+              # config load. False is the default behaviour.
+              preemptive_mode = false
+
+    # The plugin inherits the manager's environment, which is how it gets its
+    # Proxmox credentials without a credentials file on disk.
+    extraEnvFrom:
+      PROXMOX_TOKEN_ID:
+        secretKeyRef:
+          name: gitlab-runner-fleeting-proxmox
+          key: token_id
+      PROXMOX_SECRET:
+        secretKeyRef:
+          name: gitlab-runner-fleeting-proxmox
+          key: secret
+
+    resources:
+      requests:
+        cpu: 100m
+        memory: 128Mi
+      limits:
+        memory: 512Mi
+
+    podAnnotations:
+      reloader.stakater.com/auto: "true"

@@ -1,0 +1,9 @@
+# Applied into every virtual cluster by its <name>-access Flux Kustomization
+# (../resourceset.yaml), which fills in the ${...} values. Not part of the main cluster.
+#
+# Apart from ../tenant, which can't be applied for the first minutes: people get in as soon
+# as the API server is up.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - rbac.yaml

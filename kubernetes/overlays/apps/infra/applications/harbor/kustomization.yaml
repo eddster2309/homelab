@@ -1,0 +1,37 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: harbor
+resources:
+- ../../../../../bases/harbor
+- ./database
+- ./secrets
+components:
+- ../../../../../components/cnpg-barman-backup
+- ../../../../../components/dragonfly-metrics
+patches:
+- target:
+    kind: HelmRelease
+    name: harbor
+  path: harbor-patch.yaml
+- target:
+    kind: ScheduledBackup
+    name: cnpg-nightly-backup
+  patch: |
+    - op: replace
+      path: /spec/cluster/name
+      value: harbor-db
+- target:
+    kind: RoleBinding
+    name: cnpg-backup-s3-reader
+  patch: |
+    - op: replace
+      path: /subjects/0/name
+      value: harbor-db
+- target:
+    kind: Cluster
+    name: harbor-db
+  patch: |
+    # A major upgrade restarts the WAL timeline, so each one needs its own archive.
+    - op: add
+      path: /spec/plugins/0/parameters/serverName
+      value: harbor-db-pg18

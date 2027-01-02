@@ -1,0 +1,57 @@
+apiVersion: helm.toolkit.fluxcd.io/v2
+kind: HelmRelease
+metadata:
+  name: external-dns
+  namespace: external-dns
+spec:
+  # The CRD DNSEndpoint is in the chart's crds/ dir, which Helm never upgrades by default.
+  # Without it the source "crd" below stops external-dns, and with it every Ingress name.
+  install:
+    crds: CreateReplace
+  upgrade:
+    crds: CreateReplace
+  chart:
+    spec:
+      chart: external-dns
+      version: "1.24.0"
+      # Lets Renovate resolve the pinned version; must match the base.
+      sourceRef:
+        kind: HelmRepository
+        name: external-dns
+        namespace: flux-system
+  values:
+    policy: sync
+    logLevel: debug
+    logFormat: json
+    domainFilters:
+      - example.com # only handle DDNS for *.int.shirwalab.net
+      - 0b.au
+    # txtPrefix: external-dns-internal-
+    # txtOwnerId: shirwalab-internal
+    sources:
+      - service
+      - ingress
+      - traefik-proxy
+      # The VMs' names, *.vm.internal: a DNSEndpoint that vm-dns writes (../vm-identity).
+      - crd
+    # Also run when one of the sources changes, some 5 seconds later, and not only every minute.
+    triggerLoopOnEvent: true
+    provider: rfc2136
+    env:
+      - name: EXTERNAL_DNS_RFC2136_TSIG_SECRET
+        valueFrom:
+          secretKeyRef:
+            name: ipa-tsig-secret
+            key: rfc2136_tsig_secret
+    extraArgs:
+      - --rfc2136-host=ipa01.internal
+      - --rfc2136-port=53
+      - --rfc2136-zone=example.com
+      - --rfc2136-zone=0b.au
+      # Servers' own names live here, so IPA lets this key write only what it needs
+      # (garage: freeipa). If IPA refuses the transfer of any one zone, external-dns
+      # stops updating all of them.
+      - --rfc2136-zone=internal
+      - --rfc2136-tsig-keyname=acme-update
+      - --rfc2136-tsig-secret-alg=hmac-sha512
+      - --rfc2136-tsig-axfr

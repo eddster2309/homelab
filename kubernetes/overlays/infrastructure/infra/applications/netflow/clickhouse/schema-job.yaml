@@ -1,0 +1,50 @@
+# Applies clickhouse/schema/*.sql in order, twice (see the script). Every statement is idempotent;
+# the ConfigMap's hash suffix changes this spec on any SQL edit and the force
+# annotation lets Flux replace the (immutable) Job. Column changes to existing
+# tables are not handled here — run the ALTER by hand, then update the SQL.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: clickhouse-schema
+  annotations:
+    kustomize.toolkit.fluxcd.io/force: enabled
+spec:
+  backoffLimit: 20
+  template:
+    spec:
+      restartPolicy: OnFailure
+      containers:
+        - name: schema
+          image: clickhouse/clickhouse-server:REDACTED_IP
+          command: [sh, -ec]
+          args:
+            - |
+              ch() { clickhouse-client --host clickhouse-netflow --user admin \
+                       --password "$ADMIN_PASSWORD" "$@"; }
+              # Lenient pass first: the files are not in strict dependency order.
+              # dictionaries_lazy_load=false loads a dictionary when it's created, so a
+              # dictionary over a table from a later file fails (02-exporters needs
+              # nb_hosts from 02-netbox, 02-traefik needs edge_sessions from 09-edge),
+              # and so does every view that looks it up. On an empty database
+              # (2026-12-01) one pass that skips failed statements creates every
+              # table. On a live one it changes nothing the strict pass doesn't.
+              for f in /schema/*.sql; do
+                ch --ignore-error --queries-file "$f" >/dev/null 2>&1 || true
+              done
+              for f in /schema/*.sql; do
+                echo "applying $f"
+                ch --queries-file "$f"
+              done
+          env:
+            - name: ADMIN_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: clickhouse-credentials
+                  key: admin_password
+          volumeMounts:
+            - name: schema
+              mountPath: /schema
+      volumes:
+        - name: schema
+          configMap:
+            name: clickhouse-schema

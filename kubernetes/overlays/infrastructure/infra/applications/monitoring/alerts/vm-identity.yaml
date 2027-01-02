@@ -1,0 +1,184 @@
+# The service that signs certificates for VMs cloned from a template (../../vm-identity). VMs
+# renew with 10 days left, or with half of a shorter lifetime, so there is time to fix it, but new VMs get none until then.
+apiVersion: operator.victoriametrics.com/v1beta1
+kind: VMRule
+metadata:
+  name: vm-identity
+spec:
+  groups:
+    - name: vm-identity
+      rules:
+        - alert: VmIdentityDown
+          expr: absent(vm_identity_requests_total)
+          for: 15m
+          labels:
+            severity: warning
+          annotations:
+            summary: "The service that signs VMs' certificates is down"
+            description: "No pod of vm-identity has reported metrics for 15 minutes. Check `kubectl -n vm-identity get pods`."
+        # The gauge is 0 until the first pass has worked, so this also fires for a pod that never got that far.
+        - alert: VmDnsStale
+          expr: time() - max(vm_dns_last_success_timestamp_seconds) > 900 or absent(vm_dns_last_success_timestamp_seconds)
+          for: 10m
+          labels:
+            severity: warning
+          annotations:
+            summary: "The VMs' DNS records are no longer updated"
+            description: "vm-dns has not worked through all guests for 15 minutes or more. Existing names keep resolving, but new and changed VMs are missing. `kubectl -n vm-identity logs deploy/vm-dns` says why."
+        # A VM tries six times within ten minutes, so one that meets a short outage isn't enough.
+        - alert: VmIdentityFailing
+          expr: sum(increase(vm_identity_requests_total{result="unavailable"}[1h])) > 6
+          labels:
+            severity: warning
+          annotations:
+            summary: "VMs can't get certificates: {{ $value | humanize }} requests failed in an hour"
+            description: "Vault or Proxmox is down, or refuses the service. `kubectl -n vm-identity logs deploy/vm-identity` says which."
+        - alert: VmIdentityNameRefused
+          expr: sum by (result) (increase(vm_identity_requests_total{result=~"name_refused|duplicate_name"}[1h])) > 0
+          labels:
+            severity: warning
+          annotations:
+            summary: "A VM gets no certificate because of its name ({{ $labels.result }})"
+            description: "Its name in Proxmox isn't a DNS label, or another guest has the same one. `kubectl -n vm-identity logs deploy/vm-identity` has the VM ID. Rename one of them; it tries again within a day."
+        # What a VM says about itself isn't what Proxmox says. Never expected, so look at each one.
+        - alert: VmIdentityUuidMismatch
+          expr: sum by (result) (increase(vm_identity_requests_total{result=~"uuid_mismatch|certificate_refused|host_uuid_mismatch|host_refused|host_revoked|confirm_refused"}[1h])) > 0
+          labels:
+            severity: warning
+          annotations:
+            summary: "A VM was refused a certificate because of the one it has ({{ $labels.result }})"
+            description: "It has another VM's certificate or UUID, or a server may not renew this way. With `confirm_refused` it renewed, but may not have the old certificate revoked. `kubectl -n vm-identity logs deploy/vm-identity` has the VM ID and the reason."
+        # vm-dns reports the running VMs that should have a certificate, and the signer the time of
+        # each one it issued. That is only there for an hour, so look back for longer than one lasts.
+        # By UUID, as a VM can get another name. Servers have a certificate from garage instead.
+        - alert: VmWithoutCertificate
+          expr: |
+            max by (name, vmid, uuid) (vm_dns_vm_running)
+            unless on (uuid) max by (uuid) (last_over_time(vm_identity_last_issued_timestamp_seconds{uuid!=""}[31d]))
+            unless on (name) max by (name) (label_replace(
+              last_over_time(host_cert_not_after_seconds[31d]), "name", "$1", "name", "([^.]+)[.].*"))
+          for: 1h
+          labels:
+            severity: warning
+          annotations:
+            summary: "The VM {{ $labels.name }} ({{ $labels.vmid }}) has no certificate"
+            description: "It has run for an hour without one, so it also sends no logs or metrics. `journalctl -u vm-cert` in the VM says why. If it needs none, add it to `unwatched` in vm-identity/vm-dns.json."
+        # The signer says when each VM should renew, whatever the lifetime. Two pods can have issued to the same VM,
+        # and only the last one's word counts. One from before that metric didn't say, and then it was after 20 days.
+        # Two days late is two daily runs that failed. With SSH certificates for 7 days, over a day is left then.
+        - alert: VmCertificateNotRenewed
+          expr: |
+            (
+              (
+                time() - max by (uuid) (
+                  last_over_time(vm_identity_renew_after_timestamp_seconds{uuid!=""}[31d])
+                  and last_over_time(vm_identity_last_issued_timestamp_seconds{uuid!=""}[31d])
+                    >= on (uuid) group_left ()
+                    max by (uuid) (last_over_time(vm_identity_last_issued_timestamp_seconds{uuid!=""}[31d]))
+                )
+                or
+                time() - 20 * 86400 - max by (uuid) (
+                  last_over_time(vm_identity_last_issued_timestamp_seconds{uuid!=""}[31d]))
+              )
+              * on (uuid) group_right () max by (name, vmid, uuid) (vm_dns_vm_running)
+              > 2 * 86400
+            )
+            unless on (name) max by (name) (label_replace(
+              last_over_time(host_cert_not_after_seconds[31d]), "name", "$1", "name", "([^.]+)[.].*"))
+          for: 1h
+          labels:
+            severity: warning
+          annotations:
+            summary: "The VM {{ $labels.name }} ({{ $labels.vmid }}) doesn't renew its certificate"
+            description: "It should have done so {{ $value | humanizeDuration }} ago. Once its SSH certificate expires, ssh no longer trusts its host key, and without a client certificate it can't push logs and metrics. `journalctl -u vm-cert` in the VM says why."
+        # A VM asks once a day, so this looks back for a bit longer.
+        - alert: VmIdentitySshProofRefused
+          expr: sum by (result) (increase(vm_identity_requests_total{result=~"ssh_proof_missing|ssh_proof_refused"}[25h])) > 0
+          labels:
+            severity: warning
+          annotations:
+            summary: "A VM gets no certificates because of its SSH key ({{ $labels.result }})"
+            description: "With `ssh_proof_missing` its vm-cert, or that of its image, is too old: replace /usr/local/sbin/vm-cert there. With `ssh_proof_refused` it doesn't have the private key to the SSH key that it sent, which is never expected. `kubectl -n vm-identity logs deploy/vm-identity --all-pods` has the VM ID."
+        # Also when the forwarder refuses the service's own certificate, or an expired one of its own.
+        - alert: VmIdentityForwarderRefused
+          expr: sum(increase(vm_identity_requests_total{result=~"handshake|forwarder_refused|forwarder_revoked"}[1h])) > 10
+          labels:
+            severity: warning
+          annotations:
+            summary: "{{ $value | humanize }} connections to vm-identity.internal were refused in an hour"
+            description: "Either a Proxmox host's forwarder and the service don't accept each other's certificate, or something else is trying to get in. `kubectl -n vm-identity logs deploy/vm-identity` says why."
+        # It lasts 30 days, and hydrogen renews it with 15 left. Looks back, as the expiry is only
+        # known once a VM has asked. A pod that saw the old
+        # certificate keeps reporting it, hence max.
+        - alert: VmIdentityForwarderCertExpiring
+          expr: max by (forwarder) (last_over_time(vm_identity_forwarder_cert_not_after_seconds[7d])) - time() < 10 * 86400
+          for: 1h
+          labels:
+            severity: warning
+          annotations:
+            summary: "The certificate of the forwarder {{ $labels.forwarder }} expires in {{ $value | humanizeDuration }}"
+            description: "Once it expires, no VM on that host can get or renew a certificate. On the host: `systemctl status host-cert-renew` and `host-cert-renew --force`. Or from garage: `./ctl ansible pve` with a VAULT_TOKEN."
+        # Traefik asks revocation-check about each push to log.internal, and lets none through without an
+        # answer. The metrics here come from inside the cluster, so they still arrive.
+        - alert: RevocationCheckDown
+          expr: |
+            kube_deployment_status_replicas_available{namespace="vm-identity", deployment="revocation-check"} < 1
+            or absent(kube_deployment_status_replicas_available{namespace="vm-identity", deployment="revocation-check"})
+          for: 3m
+          labels:
+            severity: critical
+          annotations:
+            summary: "No server or VM can push logs or metrics: revocation-check is down"
+            description: "log.internal refuses everything while no pod is ready. A pod that starts while Vault is down only gets ready once Vault is back. Check `kubectl -n vm-identity get pods -l app=revocation-check` and their logs. In an emergency, remove `middlewares` from the route in monitoring/ingest/log-core.yaml."
+        # In revocation-check and in the signer. The gauge is 0 until the first list.
+        - alert: RevocationListStale
+          expr: time() - revocation_list_last_success_timestamp_seconds > 3600
+          for: 10m
+          labels:
+            severity: warning
+          annotations:
+            summary: "{{ $labels.pod }} has had no new revocation list from {{ $labels.ca }} for over an hour"
+            description: "Certificates revoked since then still work. Vault is down or serves an unusable list. `kubectl -n vm-identity logs {{ $labels.pod }}` says why."
+        # vm-cert-prune, every 10 minutes. KubeJobFailed also fires for a single run that failed.
+        - alert: VmCertPruneFailing
+          expr: |
+            time() - max(
+              kube_cronjob_status_last_successful_time{namespace="vm-identity", cronjob="vm-cert-prune"}
+              or kube_cronjob_created{namespace="vm-identity", cronjob="vm-cert-prune"}
+            ) > 2 * 3600
+          for: 10m
+          labels:
+            severity: warning
+          annotations:
+            summary: "Deleted VMs' certificates have not been revoked for {{ $value | humanizeDuration }}"
+            description: "They stay valid until they expire. vm-cert-prune revokes nothing if anything is in doubt: Vault or Proxmox doesn't answer, a node is down, the Proxmox token doesn't see all VMs, or too many VMs are gone at once. `kubectl -n vm-identity logs -l app=vm-cert-prune --tail=-1` says which."
+        # It exits with 3, and the Job then fails at the first try (podFailurePolicy). kube-state-metrics gives any
+        # other failure one of these two reasons.
+        - alert: VmCertPruneLimit
+          expr: |
+            count(
+              kube_job_failed{namespace="vm-identity", job_name=~"vm-cert-prune-.*", condition="true"} == 1
+              unless on (job_name)
+              kube_job_status_failed{namespace="vm-identity", reason=~"BackoffLimitExceeded|DeadlineExceeded"} > 0
+            ) > 0
+          labels:
+            severity: warning
+          annotations:
+            summary: "More VMs are gone from Proxmox at once than vm-cert-prune may revoke"
+            description: "It has revoked nothing. `kubectl -n vm-identity logs -l app=vm-cert-prune --tail=-1` lists the VMs. If they were really deleted, run it once with --any-number, as vm-identity/README.md says. If not, find out why Proxmox doesn't list them."
+        # Vault should replace the list in time by itself, with auto_rebuild.
+        - alert: RevocationListExpired
+          expr: max by (ca) (revocation_list_next_update_timestamp_seconds) - time() < 0
+          for: 2h
+          labels:
+            severity: warning
+          annotations:
+            summary: "Vault's revocation list of {{ $labels.ca }} has expired"
+            description: "It is still used here, but Vault no longer renews it. Check `vault read {{ $labels.ca }}/config/crl`: auto_rebuild must be on (garage: vault/terraform/configure)."
+        - alert: RevokedCertificateUsed
+          expr: sum(increase(revocation_checks_total{result="revoked"}[1h])) > 0
+          labels:
+            severity: warning
+          annotations:
+            summary: "A revoked certificate was used at log.internal {{ $value | humanize }} times in an hour"
+            description: "Either a server still has its old certificate and now sends no logs or metrics, or somebody else has it. `kubectl -n vm-identity logs -l app=revocation-check --prefix` has the name and serial number."

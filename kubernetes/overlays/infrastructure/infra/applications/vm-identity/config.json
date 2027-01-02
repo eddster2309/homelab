@@ -1,0 +1,22 @@
+{
+  "tls_certificate": "/etc/vm-identity-tls/tls.crt",
+  "tls_key": "/etc/vm-identity-tls/tls.key",
+  "client_ca": "/etc/vm-identity/host-ca.crt",
+  "vm_ca": "/etc/vm-identity/vm-ca.crt",
+  "dns_wake_url": "http://vm-dns.vm-identity.svc:8081/wake",
+  "ssh_lifetime_days": 7,
+  "require_ssh_proof": true,
+  "forwarders": {
+    "pve.internal": {
+      "proxmox_url": "https://pve.internal",
+      "proxmox_ca": "/etc/ssl/ipa/ca-certificates.crt",
+      "proxmox_token": "/etc/vm-identity-proxmox/token"
+    }
+  },
+  "vault": {
+    "vault_url": "https://vault.internal",
+    "vault_ca": "/etc/ssl/ipa/ca-certificates.crt",
+    "vault_role": "vm-signer",
+    "service_account_token": "/var/run/secrets/kubernetes.io/serviceaccount/token"
+  }
+}

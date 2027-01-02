@@ -1,0 +1,8 @@
+{
+  "vault_url": "https://vault.internal",
+  "vault_ca": "/etc/ssl/ipa/ca-certificates.crt",
+  "cas": {
+    "host-pki": "/etc/vm-identity/host-ca.crt",
+    "vm-pki": "/etc/vm-identity/vm-ca.crt"
+  }
+}

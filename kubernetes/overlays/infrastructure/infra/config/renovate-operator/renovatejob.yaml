@@ -1,0 +1,93 @@
+apiVersion: renovate-operator.mogenius.com/v1alpha1
+kind: RenovateJob
+metadata:
+  name: renovate-github
+spec:
+  schedule: "0 * * * *"
+  secretRef: renovate-secret
+  provider:
+    name: github
+  image: ghcr.io/renovatebot/renovate:45.61.2
+  parallelism: 2
+  discoveryFilters:
+    - eddster2309/homelab-infra
+  extraEnv:
+    # Author commits as the PAT owner instead of Renovate's default
+    # renovate@whitesourcesoftware.com, a Mend-owned account with vigilant mode
+    # on that flags every commit here as Unverified.
+    - name: RENOVATE_GIT_AUTHOR
+      value: "Renovate Bot <16095534+eddster2309@users.noreply.github.com>"
+    # allowInternal is admin-only, so it can't live in the repo's
+    # renovate.json. These resolve to internal IPs but serve public certs.
+    - name: RENOVATE_HOST_RULES
+      value: >-
+        [{"matchHost": "https://git.0b.au", "allowInternal": true},
+        {"matchHost": "https://registry.git.0b.au", "allowInternal": true}]
+    # Credentials for private images on registry.git.0b.au, as an env host rule
+    # (<datasource>_<host>_USERNAME/PASSWORD) so the token stays in a Secret.
+    - name: RENOVATE_DETECT_HOST_RULES_FROM_ENV
+      value: "true"
+    - name: DOCKER_REGISTRY_GIT_0B_AU_USERNAME
+      valueFrom:
+        secretKeyRef:
+          name: renovate-registry
+          key: username
+    - name: DOCKER_REGISTRY_GIT_0B_AU_PASSWORD
+      valueFrom:
+        secretKeyRef:
+          name: renovate-registry
+          key: password
+  resources:
+    requests:
+      cpu: 100m
+      memory: 256Mi
+---
+# GitLab (git.0b.au) projects. Offset from the GitHub job so the two never run
+# at once. Needs renovate-gitlab-secret (Vault renovate/gitlab); until that
+# exists only this job's pods fail to start, renovate-github is unaffected.
+apiVersion: renovate-operator.mogenius.com/v1alpha1
+kind: RenovateJob
+metadata:
+  name: renovate-gitlab
+spec:
+  schedule: "30 * * * *"
+  secretRef: renovate-gitlab-secret
+  provider:
+    name: gitlab
+    endpoint: https://git.0b.au/api/v4
+  image: ghcr.io/renovatebot/renovate:45.61.2
+  parallelism: 1
+  discoveryFilters:
+    - homelab/vm-services
+  extraEnv:
+    # No RENOVATE_GIT_AUTHOR: on GitLab Renovate looks up the token's own user
+    # and commits as it (its commit email), so MRs show the bot account.
+    # allowInternal is admin-only, so it can't live in the repo's
+    # renovate.json. These resolve to internal IPs but serve public certs.
+    - name: RENOVATE_HOST_RULES
+      value: >-
+        [{"matchHost": "https://git.0b.au", "allowInternal": true},
+        {"matchHost": "https://registry.git.0b.au", "allowInternal": true}]
+    - name: RENOVATE_DETECT_HOST_RULES_FROM_ENV
+      value: "true"
+    - name: DOCKER_REGISTRY_GIT_0B_AU_USERNAME
+      valueFrom:
+        secretKeyRef:
+          name: renovate-registry
+          key: username
+    - name: DOCKER_REGISTRY_GIT_0B_AU_PASSWORD
+      valueFrom:
+        secretKeyRef:
+          name: renovate-registry
+          key: password
+    # github-releases/github-tags lookups (blocky, kube-vip, ...) and release
+    # notes: reuse the GitHub PAT from the GitHub job's secret.
+    - name: GITHUB_COM_TOKEN
+      valueFrom:
+        secretKeyRef:
+          name: renovate-secret
+          key: GITHUB_COM_TOKEN
+  resources:
+    requests:
+      cpu: 100m
+      memory: 256Mi

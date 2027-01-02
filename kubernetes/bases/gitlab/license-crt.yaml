@@ -1,0 +1,19 @@
+# The instance's license-encryption public key, swapped to the homelab keypair so
+# licenses minted with /home/jack/projects/gitlabtest/private.pem decrypt here.
+# The private half is NOT in this repo (see research/07... licence minting).
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: crack-cert-gitlab
+  namespace: gitlab
+data:
+  .license_encryption_key.pub: |
+    -----BEGIN PUBLIC KEY-----
+    MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA0LbSCI/5Mbfps5MVD3b9
+    a1QPmrJq5egD58De7ucTjU8AnBUVOqJvgBCIRfpxsWc6CXh+IVkoZJ2WzcPMDR+2
+    TwCeTn2D2/nS/FKJpXlIIf59bQBozCOZ70qKdg/FGkIKGPv0HogAAN2rMO3Or37/
+    ykY/lioyNzqOP3mPKAhMdr49nqoD87+hEzzgJjBiUQJEEF8nEfE/N5HnWDCc8ElE
+    0AVWkpru8mraCYr6vNl5/o0w1GA+3CoBxv1ltIJxTNH6bdFGLz5/AEpWMSxAV4N/
+    pO3DJ5KHiCp8IS4X2OehGNiacqqk789Bm6WcMyemeR30BJxOGS9fBs/zqtCUYjnn
+    7wIDAQAB
+    -----END PUBLIC KEY-----

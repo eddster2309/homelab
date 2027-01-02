@@ -1,0 +1,107 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: vm-identity
+  labels:
+    app: vm-identity
+  # No Reloader annotation: the signer reads renewed certificates and tokens by itself, and
+  # its ConfigMap has a hash suffix.
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app: vm-identity
+  template:
+    metadata:
+      labels:
+        app: vm-identity
+    spec:
+      # Its token, with the default audience, is the login to Vault.
+      serviceAccountName: vm-identity
+      imagePullSecrets:
+        - name: vm-identity-registry
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: kubernetes.io/hostname
+          whenUnsatisfiable: ScheduleAnyway
+          labelSelector:
+            matchLabels:
+              app: vm-identity
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        fsGroup: 1000
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: signer
+          # Tag is 1.0.<pipeline iid> from GitLab CI (homelab/vm-identity); Renovate bumps it
+          image: registry.git.0b.au/homelab/vm-identity/signer:1.0.12
+          ports:
+            - name: https
+              containerPort: 8443
+            - name: status
+              containerPort: 8080
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: status
+            periodSeconds: 10
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: status
+            periodSeconds: 30
+          securityContext:
+            readOnlyRootFilesystem: true
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: [ALL]
+          volumeMounts:
+            # Whole directories, no subPath: that would never see a renewed file.
+            - name: config
+              mountPath: /etc/vm-identity
+              readOnly: true
+            - name: tls
+              mountPath: /etc/vm-identity-tls
+              readOnly: true
+            - name: proxmox
+              mountPath: /etc/vm-identity-proxmox
+              readOnly: true
+            - name: ipa-ca
+              mountPath: /etc/ssl/ipa
+              readOnly: true
+          resources:
+            requests:
+              cpu: 20m
+              memory: 64Mi
+            limits:
+              memory: 256Mi
+      volumes:
+        - name: config
+          configMap:
+            name: vm-identity
+        - name: tls
+          secret:
+            secretName: vm-identity-tls
+            defaultMode: 0440
+        - name: proxmox
+          secret:
+            secretName: vm-identity-proxmox
+            defaultMode: 0440
+        - name: ipa-ca
+          configMap:
+            name: ipa-ca
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: vm-identity
+spec:
+  selector:
+    app: vm-identity
+  ports:
+    - name: https
+      port: 8443
+      targetPort: https

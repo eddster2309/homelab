@@ -1,0 +1,27 @@
+# The etcd that all virtual clusters share (kamaji/kamaji-patch.yaml). Plain HTTP on the pod.
+#
+# Its job is kamaji-etcd and the main cluster's is kube-etcd, so they stay apart. The chart's
+# etcd rules and dashboard match job=~".*etcd.*", so they cover this one too: the rules group by
+# job, and the dashboard lets you pick one.
+apiVersion: operator.victoriametrics.com/v1beta1
+kind: VMPodScrape
+metadata:
+  name: kamaji-etcd
+spec:
+  jobLabel: app.kubernetes.io/name
+  namespaceSelector:
+    matchNames:
+      - kamaji-system
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: kamaji-etcd
+  podMetricsEndpoints:
+    - port: metrics
+      path: /metrics
+      # The chart's rules count members "without (instance)". With a pod label each member
+      # would be a cluster of one, and one member down would count as no quorum.
+      relabelConfigs:
+        - sourceLabels: [pod]
+          targetLabel: instance
+        - action: labeldrop
+          regex: pod

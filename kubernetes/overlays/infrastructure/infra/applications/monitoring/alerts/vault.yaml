@@ -1,0 +1,45 @@
+# Vault itself. Alloy on vault01 reads its metrics and pushes them (garage: vault/ansible/roles/vault). The
+# snapshots are in vault-snapshot.yaml.
+#
+# namespace is there because Alertmanager only sends alerts with this label to Discord, and metrics from Alloy
+# don't have it.
+apiVersion: operator.victoriametrics.com/v1beta1
+kind: VMRule
+metadata:
+  name: vault
+spec:
+  groups:
+    - name: vault
+      rules:
+        # Vault answers for its metrics while it is sealed too.
+        - alert: VaultSealed
+          expr: vault_core_unsealed{job="vault"} == 0
+          for: 5m
+          labels:
+            severity: critical
+            namespace: monitoring
+          annotations:
+            summary: "Vault is sealed"
+            description: "Nobody can log in or read a secret, so External Secrets, CI and certificate renewals fail. It is sealed after each restart of Vault or vault01: `vault operator unseal`."
+        # The second part is for when vault01 or its Alloy is down.
+        - alert: VaultDown
+          expr: up{job="vault"} == 0 or absent(up{job="vault"})
+          for: 10m
+          labels:
+            severity: critical
+            namespace: monitoring
+          annotations:
+            summary: "Vault doesn't answer, or vault01 sends no metrics"
+            description: "If https://vault.internal/ui/ works, check Alloy on vault01. Otherwise `systemctl status vault` there, or the VM itself."
+        # Vault refuses a request that it can't log.
+        - alert: VaultAuditLogFailing
+          expr: |
+            sum by (instance) (
+              increase({__name__=~"vault_audit_log_(request|response)_failure", job="vault"}[15m])
+            ) > 0
+          labels:
+            severity: critical
+            namespace: monitoring
+          annotations:
+            summary: "Vault couldn't write {{ $value | humanize }} entries to its audit log in 15 minutes"
+            description: "Vault refuses each request that it can't log. On vault01: is the disk full (`df -h /var/log`), and can the user vault write to /var/log/vault? `journalctl -u vault` has the error."

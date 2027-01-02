@@ -1,0 +1,46 @@
+# The etcd that all virtual clusters share (kamaji/kamaji-patch.yaml), scraped by
+# ../scrape_configs/kamaji-etcd.yaml. When it reaches its quota, every virtual cluster becomes
+# read-only. The chart's etcd rules cover it too, but only warn of space at 95%.
+apiVersion: operator.victoriametrics.com/v1beta1
+kind: VMRule
+metadata:
+  name: kamaji-etcd
+spec:
+  groups:
+    - name: kamaji-etcd
+      rules:
+        - alert: KamajiEtcdFilling
+          expr: etcd_mvcc_db_total_size_in_bytes{job="kamaji-etcd"} / etcd_server_quota_backend_bytes{job="kamaji-etcd"} > 0.5
+          for: 15m
+          labels:
+            severity: warning
+          annotations:
+            summary: "The etcd of the virtual clusters is at {{ $value | humanizePercentage }} of its quota ({{ $labels.instance }})"
+            description: "At 100% every virtual cluster becomes read-only. Find the cluster with very many objects and delete them, wait for compaction (every 5 minutes), then run the defrag CronJob in kamaji-system: `kubectl -n kamaji-system get cronjob`, `kubectl -n kamaji-system create job --from=cronjob/defrag-... defrag-now`. If it already filled up, clear the NOSPACE alarm afterwards with `etcdctl alarm disarm`."
+        - alert: KamajiEtcdNearlyFull
+          expr: etcd_mvcc_db_total_size_in_bytes{job="kamaji-etcd"} / etcd_server_quota_backend_bytes{job="kamaji-etcd"} > 0.8
+          for: 5m
+          labels:
+            severity: critical
+          annotations:
+            summary: "The etcd of the virtual clusters is nearly full: {{ $value | humanizePercentage }} ({{ $labels.instance }})"
+            description: "At 100% every virtual cluster becomes read-only. Find the cluster with very many objects and delete them, wait for compaction (every 5 minutes), then run the defrag CronJob in kamaji-system: `kubectl -n kamaji-system get cronjob`, `kubectl -n kamaji-system create job --from=cronjob/defrag-... defrag-now`. If it already filled up, clear the NOSPACE alarm afterwards with `etcdctl alarm disarm`."
+        - alert: KamajiEtcdMetricsMissing
+          expr: absent(etcd_mvcc_db_total_size_in_bytes{job="kamaji-etcd"}) or absent(etcd_server_quota_backend_bytes{job="kamaji-etcd"})
+          for: 15m
+          labels:
+            severity: warning
+          annotations:
+            summary: "The etcd of the virtual clusters sends no metrics"
+            description: "A filling etcd would go unnoticed. Check the pods of kamaji-etcd in kamaji-system and the VMPodScrape kamaji-etcd."
+        # Nightly (kamaji/), so 26 hours is one missed. absent: it never succeeded, or is gone.
+        - alert: KamajiEtcdBackupStale
+          expr: |
+            time() - kube_cronjob_status_last_successful_time{namespace="kamaji-system", cronjob="kamaji-etcd-backup"} > 26 * 3600
+              or absent(kube_cronjob_status_last_successful_time{namespace="kamaji-system", cronjob="kamaji-etcd-backup"})
+          for: 15m
+          labels:
+            severity: warning
+          annotations:
+            summary: "The etcd of the virtual clusters has had no good backup for over 26 hours"
+            description: "`kubectl -n kamaji-system get jobs` and the failed job's logs say why. Run one by hand: `kubectl -n kamaji-system create job --from=cronjob/kamaji-etcd-backup backup-now`."

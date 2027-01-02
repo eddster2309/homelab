@@ -1,0 +1,129 @@
+# The virtual clusters' control planes run here as pods, but other people administer those
+# clusters. So these pods may only reach what they need. They never open a connection to their workers: those hold a tunnel open to them
+# (konnectivity).
+#
+# Connecting to them: only what runs the clusters. Their workers may also be limited by the
+# LoadBalancer's source ranges (resourceset.yaml), which pods in here don't go through.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: control-planes
+spec:
+  podSelector:
+    matchLabels:
+      kamaji.clastix.io/component: deployment
+  policyTypes: [Egress]
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kamaji-system
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: kamaji-etcd
+      ports:
+        - port: 2379
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+          podSelector:
+            matchLabels:
+              k8s-app: kube-dns
+      ports:
+        - port: 53
+          protocol: UDP
+        - port: 53
+          protocol: TCP
+    # Authelia (auth.0b.au), whose keys the API servers check logins with. It is behind
+    # Traefik, and Cilium turns Traefik's address into its pods and their port.
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: traefik
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: traefik
+      ports:
+        - port: websecure
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: control-planes-ingress
+spec:
+  podSelector:
+    matchLabels:
+      kamaji.clastix.io/component: deployment
+  policyTypes: [Ingress]
+  ingress:
+    # The API server. Traefik passes people on (api.<name>); the rest use the kubeconfigs:
+    # Flux, Cluster API and its providers, Kamaji, External Secrets, Headlamp, and here
+    # <name>-logs and <name>-dns.
+    - from:
+        - namespaceSelector:
+            matchExpressions:
+              - key: kubernetes.io/metadata.name
+                operator: In
+                values:
+                  - traefik
+                  - flux-system
+                  - capi-system
+                  - capi-kamaji-system
+                  - capi-kubeadm-bootstrap-system
+                  - capmox-system
+                  - kamaji-system
+                  - external-secrets
+                  - headlamp
+                  - cert-manager
+        - podSelector: {}
+      ports:
+        - port: 6443
+    # The workers, who come to the LoadBalancer address: Cilium passes that on with DSR, so
+    # their own address is what arrives here. 8132 is konnectivity's tunnel.
+    - from:
+        - ipBlock:
+            cidr: REDACTED_IP/22
+      ports:
+        - port: 6443
+        - port: 8132
+---
+# The main cluster's nodes (and pods on their network), which an ipBlock above can't name:
+# Cilium never matches nodes by address, only as these entities. Kubelet probes on other
+# ports still work, as Cilium always lets a pod's own node in.
+apiVersion: cilium.io/v2
+kind: CiliumNetworkPolicy
+metadata:
+  name: control-planes-from-nodes
+spec:
+  endpointSelector:
+    matchLabels:
+      kamaji.clastix.io/component: deployment
+  ingress:
+    - fromEntities: [host, remote-node]
+      toPorts:
+        - ports:
+            - port: "6443"
+              protocol: TCP
+            - port: "8132"
+              protocol: TCP
+---
+# Everything else here (capi-ca, capi-allocator, <name>-logs and -dns) serves only metrics.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: other-pods-ingress
+spec:
+  podSelector:
+    matchExpressions:
+      - key: kamaji.clastix.io/component
+        operator: DoesNotExist
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: monitoring
+      ports:
+        - port: metrics
+        - port: http

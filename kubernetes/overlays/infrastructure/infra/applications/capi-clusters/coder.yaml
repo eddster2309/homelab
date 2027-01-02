@@ -1,0 +1,102 @@
+# What Coder's template k8s-cluster (coder-templates repo) needs: it makes one VirtualCluster
+# per cluster (crd.yaml). The allocator makes its provider, which Coder has no rights to.
+# The VM templates make one WorkspaceNetwork per workspace, whose status only the allocator writes.
+---
+# All virtual clusters together, those in Git included. Each worker takes memory on
+# hydrogen, which has room for about this many small clusters.
+# Workspace networks: there are 64 /30s, and hydrogen runs out of room long before.
+apiVersion: v1
+kind: ResourceQuota
+metadata:
+  name: clusters
+spec:
+  hard:
+    count/virtualclusters.capi.example.com: "8"
+    count/workspacenetworks.capi.example.com: "20"
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: coder
+rules:
+# Changing and deleting only what Coder made: the policy below.
+- apiGroups: [capi.example.com]
+  resources: [virtualclusters, workspacenetworks]
+  verbs: [get, list, watch, create, update, patch, delete]
+- apiGroups: [cluster.x-k8s.io]
+  resources: [clusters]
+  verbs: [get, list, watch]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: coder
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: coder
+subjects:
+- kind: ServiceAccount
+  name: coder
+  namespace: coder
+---
+# Terraform's Kubernetes provider looks up the schema of custom resources here.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: coder-read-crds
+rules:
+- apiGroups: [apiextensions.k8s.io]
+  resources: [customresourcedefinitions]
+  verbs: [get, list]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: coder-read-crds
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: coder-read-crds
+subjects:
+- kind: ServiceAccount
+  name: coder
+  namespace: coder
+---
+# RBAC can't tell Git's clusters from Coder's, so Coder may only make, change and delete those
+# labelled com.coder.resource=true, before and after.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: capi-coder-virtualclusters
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+    - apiGroups: [capi.example.com]
+      apiVersions: ["*"]
+      operations: [CREATE, UPDATE, DELETE]
+      resources: [virtualclusters, workspacenetworks]
+  matchConditions:
+  - name: coder
+    expression: request.userInfo.username == 'system:serviceaccount:coder:coder'
+  validations:
+  # object is null when deleting, oldObject when creating.
+  - expression: >-
+      object == null || (has(object.metadata.labels) && 'com.coder.resource' in object.metadata.labels
+      && object.metadata.labels['com.coder.resource'] == 'true')
+    message: Coder's virtual clusters and workspace networks must be labelled com.coder.resource=true
+  - expression: >-
+      oldObject == null || (has(oldObject.metadata.labels) && 'com.coder.resource' in oldObject.metadata.labels
+      && oldObject.metadata.labels['com.coder.resource'] == 'true')
+    message: >-
+      Coder may only change and delete virtual clusters and workspace networks that are labelled
+      com.coder.resource=true
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: capi-coder-virtualclusters
+spec:
+  policyName: capi-coder-virtualclusters
+  validationActions: [Deny]

@@ -1,0 +1,79 @@
+# Kubeconfigs for the Coder workspaces, with one context per virtual cluster: kube-dev mounts
+# the one of its owner. Only names and addresses; everyone logs in through Authelia. The keys:
+#   config            every cluster, for k8s-infra-admins, who have access to all of them
+#   <SHA-256 of an email>  the clusters with that email in "owner" (a key can't hold an @)
+# This only decides what is listed. Who has access is up to access/rbac.yaml, and the two
+# have to agree. The ConfigMap is gone while there are no clusters, hence an optional mount.
+apiVersion: fluxcd.controlplane.io/v1
+kind: ResourceSet
+metadata:
+  name: capi-contexts
+  namespace: capi-clusters
+spec:
+  # All providers in one go, each under its own key.
+  inputStrategy:
+    name: Permute
+  inputsFrom:
+    - apiVersion: fluxcd.controlplane.io/v1
+      kind: ResourceSetInputProvider
+      selector:
+        matchLabels:
+          capi.example.com/cluster: "true"
+  resourcesTemplate: |
+    <<- /* Takes a list of cluster names. */>>
+    <<- define "kubeconfig" >>
+    <<- $clusters := list >>
+    <<- $contexts := list >>
+    <<- range . >>
+    <<- $clusters = append $clusters (dict "name" . "cluster" (dict "server" (printf "https://api.%s.example.com" .))) >>
+    <<- $contexts = append $contexts (dict "name" . "context" (dict "cluster" . "user" "authelia")) >>
+    <<- end >>
+        apiVersion: v1
+        kind: Config
+        clusters: << $clusters | toJson >>
+        contexts: << $contexts | toJson >>
+        users:
+        - name: authelia
+          user:
+            exec:
+              apiVersion: client.authentication.k8s.io/v1
+              command: kubectl
+              interactiveMode: IfAvailable
+              args:
+              - oidc-login
+              - get-token
+              - --oidc-issuer-url=https://auth.0b.au
+              - --oidc-client-id=kubelogin
+              - --oidc-extra-scope=groups
+              - --oidc-extra-scope=email
+              - --grant-type=device-code
+              - --skip-open-browser
+    <<- end >>
+    <<- $all := list >>
+    <<- $byOwner := dict >>
+    <<- range $key, $input := inputs >>
+    <<- if hasPrefix "slot_" $key >>
+    <<- /* Name and owners are read as in resourceset.yaml. */>>
+    <<- $name := regexReplaceAll "[^a-z0-9-]" (toString $input.name) "" >>
+    <<- $all = append $all $name >>
+    <<- range splitList "," (toString (get $input "owner" | default "")) >>
+    <<- with regexReplaceAll "[^A-Za-z0-9@._+-]" . "" >>
+    <<- $byOwner = set $byOwner . (append (get $byOwner . | default list) $name) >>
+    <<- end >>
+    <<- end >>
+    <<- end >>
+    <<- end >>
+    <<- if $all >>
+    apiVersion: v1
+    kind: ConfigMap
+    metadata:
+      name: virtual-clusters
+      namespace: coder-workspaces
+    data:
+      config: |
+    <<- template "kubeconfig" ($all | uniq | sortAlpha) >>
+    <<- range $email, $names := $byOwner >>
+      << sha256sum $email >>: |
+    <<- template "kubeconfig" ($names | uniq | sortAlpha) >>
+    <<- end >>
+    <<- end >>

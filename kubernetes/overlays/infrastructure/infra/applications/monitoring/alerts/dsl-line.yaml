@@ -1,0 +1,58 @@
+# The exporter reports 0 for anything it cannot read, so the margin and rate alerts only
+# look at a line that is in sync.
+apiVersion: operator.victoriametrics.com/v1beta1
+kind: VMRule
+metadata:
+  name: dsl-line
+spec:
+  groups:
+    - name: dsl-line
+      rules:
+        - alert: DslLineDown
+          expr: draytek_up == 1 and draytek_downstream_actual_bps == 0
+          for: 2m
+          labels:
+            severity: critical
+          annotations:
+            summary: "The DSL line has lost sync"
+            description: "The modem answers but reports no downstream sync rate. This is a line or provider fault, not the router."
+        - alert: DslMetricsMissing
+          expr: draytek_up == 0 or absent(draytek_up)
+          for: 15m
+          labels:
+            severity: warning
+          annotations:
+            summary: "No DSL stats from the modem"
+            description: "draytek-exporter cannot read the Vigor 167 (REDACTED_IP). Check the pod, the modem login, and the WAN alias and NAT rule on OPNsense."
+        - alert: DslNoiseMarginLow
+          expr: |
+            label_replace(draytek_downstream_snr_margin_db < 4 and draytek_downstream_actual_bps > 0, "direction", "downstream", "", "")
+            or
+            label_replace(draytek_upstream_snr_margin_db < 4 and draytek_upstream_actual_bps > 0, "direction", "upstream", "", "")
+          for: 15m
+          labels:
+            severity: warning
+          annotations:
+            summary: "DSL {{ $labels.direction }} noise margin is {{ $value }} dB"
+            description: "The {{ $labels.direction }} margin is normally about 6 dB. Below 4 dB the line is likely to drop errors or resync."
+        - alert: DslSyncRateDropped
+          expr: |
+            label_replace(draytek_downstream_actual_bps > 0 and draytek_downstream_actual_bps < 0.85 * max_over_time(draytek_downstream_actual_bps[7d]), "direction", "downstream", "", "")
+            or
+            label_replace(draytek_upstream_actual_bps > 0 and draytek_upstream_actual_bps < 0.85 * max_over_time(draytek_upstream_actual_bps[7d]), "direction", "upstream", "", "")
+          for: 30m
+          labels:
+            severity: warning
+          annotations:
+            summary: "DSL {{ $labels.direction }} sync rate dropped to {{ $value | humanize }}bps"
+            description: "The {{ $labels.direction }} sync rate is more than 15% below its best in the last 7 days."
+        - alert: DslErrorBurst
+          expr: |
+            label_replace(increase(draytek_near_end_errored_seconds_total[15m]) > 30, "direction", "downstream", "", "")
+            or
+            label_replace(increase(draytek_far_end_errored_seconds_total[15m]) > 30, "direction", "upstream", "", "")
+          labels:
+            severity: warning
+          annotations:
+            summary: "Errors on the DSL line ({{ $labels.direction }})"
+            description: "{{ $value | humanize }} seconds with uncorrected errors in the last 15 minutes."

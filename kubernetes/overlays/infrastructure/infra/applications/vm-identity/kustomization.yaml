@@ -1,0 +1,32 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+# Certificates for every VM cloned from a template, and DNS records for all VMs: see README.md.
+# The code is in GitLab homelab/vm-identity.
+namespace: vm-identity
+resources:
+- ./namespace.yaml
+- ./rbac.yaml
+- ./secrets.yaml
+- ./registry-pull-secret.yaml
+- ./ingress.yaml
+- ./deployment.yaml
+- ./netpol.yaml
+- ./scrape.yaml
+- ./vm-dns.yaml
+- ./host-prune.yaml
+- ./vm-prune.yaml
+- ./revocation-check.yaml
+components:
+# ipa-ca ConfigMap: for the TLS of Vault and Proxmox
+- ../../../../../components/ca-certs
+configMapGenerator:
+# Hash suffix rolls the Deployments on change. The certificates are public.
+- name: vm-identity
+  files:
+  - ./config.json
+  - ./vm-dns.json
+  - ./host-prune.json
+  - ./vm-prune.json
+  - ./revocation-check.json
+  - ./host-ca.crt
+  - ./vm-ca.crt

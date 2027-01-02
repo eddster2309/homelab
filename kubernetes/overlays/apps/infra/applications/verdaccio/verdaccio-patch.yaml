@@ -1,0 +1,70 @@
+# Read-only npm pull-through cache at https://cache.0b.au/npm/, next to the
+# nginx dlcache (which owns the rest of cache.0b.au). Verdaccio rather than
+# nginx because npm packuments are large, content-negotiated and embed tarball
+# URLs, and npm audit is a POST; Verdaccio handles all of that natively.
+apiVersion: helm.toolkit.fluxcd.io/v2
+kind: HelmRelease
+metadata:
+  name: verdaccio
+spec:
+  values:
+    fullnameOverride: verdaccio
+    # The chart's newest release (7.6.0) still ships 7.1.1.
+    image:
+      repository: verdaccio/verdaccio
+      tag: 7.2.1
+    # RWO volume: never two pods at once
+    strategy:
+      type: Recreate
+    podAnnotations:
+      reloader.stakater.com/auto: "true"
+    extraEnvVars:
+      - name: VERDACCIO_PORT
+        value: "4873"
+      # with url_prefix, tarball URLs become https://cache.0b.au/npm/...
+      - name: VERDACCIO_PUBLIC_URL
+        value: https://cache.0b.au
+    resources:
+      requests:
+        cpu: 20m
+        memory: 128Mi
+      limits:
+        memory: 512Mi
+    persistence:
+      enabled: true
+      storageClass: longhorn-cache
+      size: 20Gi
+    configMap: |
+      storage: /verdaccio/storage/data
+      # the ingress strips /npm; this puts it back into generated URLs
+      url_prefix: /npm/
+      web:
+        title: npm cache
+      auth:
+        htpasswd:
+          file: /verdaccio/storage/htpasswd
+          # no sign-ups, so nothing can be published: a cache only
+          max_users: -1
+      uplinks:
+        npmjs:
+          url: https://registry.npmjs.org/
+          # package metadata is refetched after this; tarballs are kept
+          maxage: 10m
+          agent_options:
+            keepAlive: true
+            maxSockets: 40
+            maxFreeSockets: 10
+      packages:
+        '@*/*':
+          access: $all
+          publish: $authenticated
+          proxy: npmjs
+        '**':
+          access: $all
+          publish: $authenticated
+          proxy: npmjs
+      middlewares:
+        # npm audit is passed through to registry.npmjs.org
+        audit:
+          enabled: true
+      log: {type: stdout, format: json, level: http}

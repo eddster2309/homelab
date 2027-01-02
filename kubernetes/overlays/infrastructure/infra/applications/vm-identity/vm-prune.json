@@ -1,0 +1,17 @@
+{
+  "vault": {
+    "vault_url": "https://vault.internal",
+    "vault_ca": "/etc/ssl/ipa/ca-certificates.crt",
+    "vault_role": "vm-pruner",
+    "service_account_token": "/var/run/secrets/kubernetes.io/serviceaccount/token"
+  },
+  "forwarders": {
+    "pve.internal": {
+      "proxmox_url": "https://pve.internal",
+      "proxmox_ca": "/etc/ssl/ipa/ca-certificates.crt",
+      "proxmox_token": "/etc/vm-identity-proxmox/token"
+    }
+  },
+  "limit": 5,
+  "pool_limits": {"fleeting": 150}
+}

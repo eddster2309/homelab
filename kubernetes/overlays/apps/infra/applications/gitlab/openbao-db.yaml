@@ -1,0 +1,60 @@
+# OpenBao (GitLab Secrets Manager backend) storage: its own role and database
+# on gitlab-db. The chart does not inherit the main DB password, so the role's
+# password is generated in-cluster; it only ever passes between CNPG and
+# OpenBao, both of which read it from this Secret. CreatedOnce, so it is not
+# regenerated on every refresh.
+apiVersion: generators.external-secrets.io/v1alpha1
+kind: Password
+metadata:
+  name: openbao-db
+spec:
+  length: 40
+  digits: 10
+  symbols: 0
+  noUpper: false
+  allowRepeat: true
+---
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: openbao-db
+spec:
+  refreshPolicy: CreatedOnce
+  target:
+    name: openbao-db
+    creationPolicy: Owner
+    template:
+      # CNPG's passwordSecret must be basic-auth with the role name as username.
+      type: kubernetes.io/basic-auth
+      data:
+        username: openbao
+        password: '{{ .password }}'
+  dataFrom:
+    - sourceRef:
+        generatorRef:
+          apiVersion: generators.external-secrets.io/v1alpha1
+          kind: Password
+          name: openbao-db
+---
+apiVersion: postgresql.cnpg.io/v1
+kind: DatabaseRole
+metadata:
+  name: gitlab-db-openbao
+spec:
+  cluster:
+    name: gitlab-db
+  name: openbao
+  ensure: present
+  login: true
+  passwordSecret:
+    name: openbao-db
+---
+apiVersion: postgresql.cnpg.io/v1
+kind: Database
+metadata:
+  name: gitlab-db-openbao
+spec:
+  cluster:
+    name: gitlab-db
+  name: openbao
+  owner: openbao

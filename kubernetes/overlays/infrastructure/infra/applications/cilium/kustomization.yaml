@@ -1,0 +1,4 @@
+namespace: kube-system
+resources: 
+  - cilium-helmchart-config.yaml
+  # - host-access-policy.yaml

@@ -1,0 +1,51 @@
+apiVersion: helm.toolkit.fluxcd.io/v2
+kind: HelmRelease
+metadata:
+  name: blackbox-exporter
+spec:
+  values:
+    config:
+      modules:
+        http_2xx:
+          prober: http
+          timeout: 5s
+          http:
+            valid_http_versions: ["HTTP/1.1", "HTTP/2.0"]
+            follow_redirects: true
+            preferred_ip_protocol: "ip4"
+        icmp:
+          prober: icmp
+          timeout: 5s
+          icmp:
+            preferred_ip_protocol: ip4
+        # For the addresses OPNsense learns over BGP (scrape_configs/blackbox-bgp.yaml)
+        dns:
+          prober: dns
+          timeout: 5s
+          dns:
+            transport_protocol: udp
+            preferred_ip_protocol: ip4
+            query_name: ipa01.internal
+            query_type: A
+            valid_rcodes: [NOERROR]
+        tcp_tls:
+          prober: tcp
+          timeout: 5s
+          tcp:
+            preferred_ip_protocol: ip4
+            tls: true
+            tls_config:
+              ca_file: /etc/ssl/ipa/ca-certificates.crt
+              server_name: ipa.internal
+    extraConfigmapMounts:
+      - name: ipa-ca
+        configMap: ipa-ca
+        mountPath: /etc/ssl/ipa
+        readOnly: true
+        defaultMode: 420
+    securityContext:
+      capabilities:
+        add:
+          - NET_RAW
+    serviceMonitor:
+      enabled: false

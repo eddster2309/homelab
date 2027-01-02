@@ -1,0 +1,38 @@
+apiVersion: helm.toolkit.fluxcd.io/v2
+kind: HelmRelease
+metadata:
+  name: opensearch-dashboards
+spec:
+  values:
+    # opensearch_dashboards.yml (with the kibanaserver password, cookie
+    # password and OIDC client secret) is rendered by
+    # secrets/dashboards-config.yaml, so the chart's config/opensearchAccount
+    # are left unset.
+    secretMounts:
+    - name: dashboards-yml
+      secretName: opensearch-dashboards-config
+      path: /usr/share/opensearch-dashboards/config/opensearch_dashboards.yml
+      subPath: opensearch_dashboards.yml
+    - name: opensearch-ca
+      secretName: opensearch-ca
+      path: /usr/share/opensearch-dashboards/certs/ca.crt
+      subPath: ca.crt
+    resources:
+      requests:
+        cpu: 100m
+        memory: 512Mi
+      limits:
+        memory: 1Gi
+    # Dashboards does its own Authelia OIDC login; no forward-auth middleware.
+    ingress:
+      enabled: true
+      ingressClassName: traefik
+      hosts:
+      - host: opensearch-dashboards.0b.au
+        paths:
+        - path: /
+          backend:
+            serviceName: ""
+            servicePort: ""
+    podAnnotations:
+      reloader.stakater.com/auto: "true"

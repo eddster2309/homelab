@@ -1,0 +1,38 @@
+# The router of the virtual clusters, capigw01 (garage: capigw/). Its reconciler makes each
+# cluster's network and writes these to a file that Alloy reads.
+apiVersion: operator.victoriametrics.com/v1beta1
+kind: VMRule
+metadata:
+  name: capigw
+spec:
+  groups:
+    - name: capigw
+      rules:
+        # A full pass runs every 60 s.
+        - alert: CapigwReconcilerFailing
+          expr: time() - capigw_last_success_timestamp_seconds > 600
+          for: 1m
+          labels:
+            severity: warning
+          annotations:
+            summary: "The virtual clusters' router {{ $labels.instance }} has not had a good pass for {{ $value | humanizeDuration }}"
+            description: "New clusters get no network and deleted ones keep theirs. `journalctl -u capigw` there says why."
+        - alert: CapigwMetricsMissing
+          expr: absent(capigw_last_success_timestamp_seconds)
+          for: 15m
+          labels:
+            severity: warning
+          annotations:
+            summary: "The virtual clusters' router sends no metrics"
+            description: "Check that capigw01 is up, and `systemctl status capigw alloy` there. While it is down, no virtual cluster has a network."
+        # Not for a cluster scaled to 0 workers, as Coder does when its workspace stops.
+        - alert: CapigwClusterNoBGP
+          expr: |
+            (capigw_bgp_peers_established * on (instance, slot) group_left (name) capigw_slot_info == 0)
+              and on (instance, slot) capigw_slot_workers > 0
+          for: 15m
+          labels:
+            severity: warning
+          annotations:
+            summary: "Virtual cluster {{ $labels.name }} (slot {{ $labels.slot }}) has no BGP session"
+            description: "Its LoadBalancer addresses can't be reached. Check that it has a running worker, `vtysh -c 'show bgp summary'` on capigw01, and Cilium in the cluster."

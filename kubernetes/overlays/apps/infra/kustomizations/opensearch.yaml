@@ -1,0 +1,21 @@
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata:
+  name: opensearch
+  namespace: flux-system
+spec:
+  interval: 10m0s
+  path: ./kubernetes/overlays/apps/infra/applications/opensearch
+  healthChecks:
+    - kind: HelmRelease
+      name: opensearch
+      namespace: opensearch
+      apiVersion: helm.toolkit.fluxcd.io/v2beta1
+    - kind: HelmRelease
+      name: opensearch-dashboards
+      namespace: opensearch
+      apiVersion: helm.toolkit.fluxcd.io/v2beta1
+  prune: true
+  sourceRef:
+    kind: "GitRepository"
+    name: "flux-system"

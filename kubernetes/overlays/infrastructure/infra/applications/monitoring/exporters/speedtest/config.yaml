@@ -1,0 +1,3 @@
+# A test uses ~100 MB. Scrapes stay at 15m and get the cached result in between, so
+# the metrics have no gaps; only an expired cache (or a pod restart) runs a new test.
+cache: "6h"

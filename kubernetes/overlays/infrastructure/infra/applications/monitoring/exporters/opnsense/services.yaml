@@ -1,0 +1,29 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: opnsense-exporter
+  labels:
+    app: opnsense-exporter
+spec:
+  selector:
+    app: opnsense-exporter
+  ports:
+    - name: metrics
+      port: 8080
+      targetPort: metrics
+      protocol: TCP
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: opnsense-json-exporter
+  labels:
+    app: opnsense-json-exporter
+spec:
+  selector:
+    app: opnsense-json-exporter
+  ports:
+    - name: metrics
+      port: 7979
+      targetPort: metrics
+      protocol: TCP

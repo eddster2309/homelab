@@ -1,0 +1,18 @@
+apiVersion: longhorn.io/v1beta2
+kind: RecurringJob
+metadata:
+  name: filesystem-trim
+  namespace: longhorn-system
+spec:
+  # Returns blocks freed by the filesystem to Longhorn. Runs before the nightly
+  # backup so the backup snapshot doesn't pin the dead blocks.
+  concurrency: 2
+  cron: 0 22 * * 6
+  groups:
+  - default
+  # Cache/scratch volumes moved out of default so the backup job skips them.
+  - no-backup
+  labels: {}
+  name: filesystem-trim
+  retain: 0
+  task: filesystem-trim

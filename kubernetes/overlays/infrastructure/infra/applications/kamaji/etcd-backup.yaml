@@ -1,0 +1,89 @@
+# Nightly etcd snapshot to versitygw; the chart has no backup of its own.
+# A snapshot holds every virtual cluster's objects, Secrets included, unencrypted.
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: kamaji-etcd-backup
+spec:
+  schedule: "30 1 * * *"
+  timeZone: Australia/Sydney
+  concurrencyPolicy: Forbid
+  successfulJobsHistoryLimit: 1
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      backoffLimit: 2
+      activeDeadlineSeconds: 1800
+      template:
+        spec:
+          restartPolicy: Never
+          automountServiceAccountToken: false
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 1000
+            runAsGroup: 1000
+            fsGroup: 1000
+          initContainers:
+          # The etcd image has no shell, hence two containers.
+          - name: snapshot
+            image: quay.io/coreos/etcd:v3.7.5
+            command:
+            - etcdctl
+            - snapshot
+            - save
+            - /backup/snapshot.db
+            - --endpoints=https://kamaji-etcd-client.kamaji-system.svc.cluster.local:2379
+            - --cacert=/certs/ca.crt
+            - --cert=/certs/tls.crt
+            - --key=/certs/tls.key
+            volumeMounts:
+            - name: backup
+              mountPath: /backup
+            - name: certs
+              mountPath: /certs
+              readOnly: true
+          containers:
+          - name: upload
+            image: rclone/rclone:1.76.1
+            command:
+            - /bin/sh
+            - -c
+            - |
+              set -eu
+              rclone copyto /backup/snapshot.db "s3:kamaji-etcd/etcd-$(date -u +%Y%m%dT%H%M%SZ).db"
+              rclone delete --min-age 14d s3:kamaji-etcd
+            env:
+            - name: RCLONE_CONFIG
+              value: /tmp/rclone.conf
+            - name: RCLONE_CONFIG_S3_TYPE
+              value: s3
+            - name: RCLONE_CONFIG_S3_PROVIDER
+              value: Other
+            - name: RCLONE_CONFIG_S3_ENDPOINT
+              value: https://s3.0b.au
+            - name: RCLONE_CONFIG_S3_FORCE_PATH_STYLE
+              value: "true"
+            # The key may write objects, not create buckets.
+            - name: RCLONE_CONFIG_S3_NO_CHECK_BUCKET
+              value: "true"
+            - name: RCLONE_CONFIG_S3_ACCESS_KEY_ID
+              valueFrom:
+                secretKeyRef:
+                  name: kamaji-etcd-backup-s3
+                  key: ACCESS_KEY_ID
+            - name: RCLONE_CONFIG_S3_SECRET_ACCESS_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: kamaji-etcd-backup-s3
+                  key: ACCESS_SECRET_KEY
+            volumeMounts:
+            - name: backup
+              mountPath: /backup
+              readOnly: true
+          volumes:
+          - name: backup
+            emptyDir: {}
+          - name: certs
+            secret:
+              secretName: kamaji-etcd-client-certs
+              defaultMode: 0440

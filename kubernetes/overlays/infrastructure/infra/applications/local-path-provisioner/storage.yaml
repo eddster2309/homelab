@@ -1,0 +1,66 @@
+# Local disk volumes for the dedicated netflow node only (garage k8s,
+# k8s-netflow01; tainted dedicated=netflow:NoSchedule). Longhorn can't run on
+# a tainted node without every volume in the cluster detaching, so netflow's
+# ClickHouse, Kafka and netflowui cache live on the node's data disk instead:
+# one copy, no backup. Lose the VM and netflow starts empty.
+#
+# Only k8s-netflow01 is in nodePathMap, and allowedTopologies keeps the
+# scheduler from picking any other node for a pod with a netflow-local PVC.
+apiVersion: storage.k8s.io/v1
+kind: StorageClass
+metadata:
+  name: netflow-local
+provisioner: rancher.io/local-path
+volumeBindingMode: WaitForFirstConsumer
+reclaimPolicy: Delete
+allowedTopologies:
+  - matchLabelExpressions:
+      - key: kubernetes.io/hostname
+        values:
+          - k8s-netflow01
+---
+kind: ConfigMap
+apiVersion: v1
+metadata:
+  name: local-path-config
+  namespace: local-path-storage
+data:
+  # No DEFAULT_PATH_FOR_NON_LISTED_NODES entry: a volume on any other node fails.
+  config.json: |-
+    {
+      "nodePathMap": [
+        {
+          "node": "k8s-netflow01",
+          "paths": ["/var/lib/local-path"]
+        }
+      ]
+    }
+  setup: |-
+    #!/bin/sh
+    set -eu
+    mkdir -m 0777 -p "$VOL_DIR"
+  teardown: |-
+    #!/bin/sh
+    set -eu
+    rm -rf "$VOL_DIR"
+  # The helper pod creates and deletes volume directories on the netflow node,
+  # so it must tolerate its taint.
+  helperPod.yaml: |-
+    apiVersion: v1
+    kind: Pod
+    metadata:
+      name: helper-pod
+    spec:
+      priorityClassName: system-node-critical
+      tolerations:
+        - key: node.kubernetes.io/disk-pressure
+          operator: Exists
+          effect: NoSchedule
+        - key: dedicated
+          operator: Equal
+          value: netflow
+          effect: NoSchedule
+      containers:
+      - name: helper-pod
+        image: busybox:1.38.0
+        imagePullPolicy: IfNotPresent

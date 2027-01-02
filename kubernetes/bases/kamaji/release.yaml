@@ -1,0 +1,24 @@
+apiVersion: helm.toolkit.fluxcd.io/v2
+kind: HelmRelease
+metadata:
+  name: kamaji
+spec:
+  interval: 30m
+  install:
+    crds: CreateReplace
+    remediation:
+      retries: -1
+  upgrade:
+    crds: CreateReplace
+    remediation:
+      retries: -1
+  chart:
+    spec:
+      chart: ./charts/kamaji
+      # The chart's version is always 0.0.0+latest, so only a new git revision shows a change.
+      reconcileStrategy: Revision
+      sourceRef:
+        kind: GitRepository
+        name: kamaji
+        namespace: flux-system
+      interval: 12h

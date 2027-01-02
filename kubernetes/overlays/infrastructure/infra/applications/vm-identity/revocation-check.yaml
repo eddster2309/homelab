@@ -1,0 +1,174 @@
+# Tells Traefik whether a client's certificate was revoked, which it can't check itself. Traefik
+# asks about every request to log.internal: see monitoring/ingest/log-core.yaml.
+#
+# While no pod is ready, nothing can push logs or metrics. A pod becomes ready once it has Vault's
+# revocation lists, and stays so when Vault is down. See revocation_check.py in GitLab
+# homelab/vm-identity.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: revocation-check
+  labels:
+    app: revocation-check
+  # No Reloader annotation, for the same reason as in deployment.yaml.
+spec:
+  replicas: 2
+  strategy:
+    rollingUpdate:
+      # A new pod must have the lists before an old one goes.
+      maxUnavailable: 0
+      maxSurge: 1
+  selector:
+    matchLabels:
+      app: revocation-check
+  template:
+    metadata:
+      labels:
+        app: revocation-check
+    spec:
+      # The lists are public, and it needs nothing from the cluster.
+      automountServiceAccountToken: false
+      imagePullSecrets:
+        - name: vm-identity-registry
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: kubernetes.io/hostname
+          whenUnsatisfiable: ScheduleAnyway
+          labelSelector:
+            matchLabels:
+              app: revocation-check
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        fsGroup: 1000
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: revocation-check
+          # Same image and tag as in deployment.yaml; Renovate bumps all five
+          image: registry.git.0b.au/homelab/vm-identity/signer:1.0.12
+          command: [python, /app/revocation_check.py]
+          args: [/etc/vm-identity/revocation-check.json]
+          ports:
+            - name: status
+              containerPort: 8080
+            - name: check
+              containerPort: 8081
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: status
+            periodSeconds: 5
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: status
+            periodSeconds: 30
+          securityContext:
+            readOnlyRootFilesystem: true
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: [ALL]
+          volumeMounts:
+            - name: config
+              mountPath: /etc/vm-identity
+              readOnly: true
+            - name: ipa-ca
+              mountPath: /etc/ssl/ipa
+              readOnly: true
+          resources:
+            requests:
+              cpu: 20m
+              memory: 64Mi
+            limits:
+              memory: 256Mi
+      volumes:
+        - name: config
+          configMap:
+            name: vm-identity
+        - name: ipa-ca
+          configMap:
+            name: ipa-ca
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: revocation-check
+spec:
+  minAvailable: 1
+  selector:
+    matchLabels:
+      app: revocation-check
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: revocation-check
+spec:
+  selector:
+    app: revocation-check
+  ports:
+    - name: check
+      port: 8081
+      targetPort: check
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: revocation-check
+spec:
+  podSelector:
+    matchLabels:
+      app: revocation-check
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              role: ingress-controller
+      ports:
+        - port: 8081
+          protocol: TCP
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: monitoring
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: vmagent
+      ports:
+        - port: 8080
+          protocol: TCP
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+          podSelector:
+            matchLabels:
+              k8s-app: kube-dns
+      ports:
+        - port: 53
+          protocol: UDP
+        - port: 53
+          protocol: TCP
+    # vault.internal
+    - to:
+        - ipBlock:
+            cidr: REDACTED_IP/32
+      ports:
+        - port: 443
+          protocol: TCP
+---
+apiVersion: operator.victoriametrics.com/v1beta1
+kind: VMPodScrape
+metadata:
+  name: revocation-check
+spec:
+  selector:
+    matchLabels:
+      app: revocation-check
+  podMetricsEndpoints:
+    - port: status
+      path: /metrics

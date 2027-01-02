@@ -1,0 +1,17 @@
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata:
+  name: local-path-provisioner
+  namespace: flux-system
+spec:
+  interval: 10m0s
+  path: ./kubernetes/overlays/infrastructure/infra/applications/local-path-provisioner
+  healthChecks:
+    - kind: Deployment
+      name: local-path-provisioner
+      namespace: local-path-storage
+      apiVersion: apps/v1
+  prune: true
+  sourceRef:
+    kind: "GitRepository"
+    name: "flux-system"

@@ -1,0 +1,75 @@
+# The disks' own measurements (SMART) of hydrogen, TrueNAS's disks included, and of k8s-node-1 to 3, plus
+# hydrogen's ZFS pool. smartmon.sh from Debian's prometheus-node-exporter-collectors reads SMART every
+# 15 minutes. On hydrogen Alloy pushes it, on the nodes node-exporter reads it.
+apiVersion: operator.victoriametrics.com/v1beta1
+kind: VMRule
+metadata:
+  name: disk-health
+spec:
+  groups:
+    - name: disk-health
+      rules:
+        # Debian's smartmon.sh gives 0 for every disk that says nothing about its health, such as Longhorn's
+        # volumes on the nodes, hence the other two metrics. Two readings, as one can fail.
+        - alert: DiskUnhealthy
+          expr: |
+            smartmon_device_smart_healthy == 0
+            and on (instance, disk) smartmon_device_smart_available == 1
+            unless on (instance, disk) smartmon_device_info{product="VIRTUAL-DISK"}
+          for: 20m
+          labels:
+            severity: critical
+          annotations:
+            summary: "{{ $labels.disk }} on {{ $labels.instance }} says that it is failing"
+            description: "Its SMART self-assessment is no longer PASSED: replace it. `smartctl -a {{ $labels.disk }}` there has the serial number and the reason."
+        # The normalised value counts down from 100. For Crucial and Micron the raw value of
+        # Percent_Lifetime_Remain is the part that is used, whatever the name says (smartmontools' drivedb.h).
+        # Samsung only has Wear_Leveling_Count.
+        - alert: DiskWornOut
+          expr: |
+            {__name__=~"smartmon_(percent_lifetime_remain|wear_leveling_count)_value"} <= 20
+          for: 1h
+          labels:
+            severity: warning
+          annotations:
+            summary: "{{ $labels.disk }} on {{ $labels.instance }} has {{ $value }}% of its rated life left"
+            description: "It keeps working below 0%, but without the maker's promise. Plan a replacement."
+        # By serial number, as a disk can get another letter at a reboot. Left out: Crucial's
+        # Current_Pending_ECC_Cnt, which goes to 1 and back on healthy disks.
+        - alert: DiskErrorsIncreased
+          expr: |
+            max by (instance, serial_number, smart_id) (
+              {__name__=~"smartmon_(reallocated_sector_ct|reallocated_event_count|reported_uncorrect|offline_uncorrectable)_raw_value"}
+              * on (instance, disk) group_left (serial_number) smartmon_device_info
+            )
+            - max by (instance, serial_number, smart_id) (
+              {__name__=~"smartmon_(reallocated_sector_ct|reallocated_event_count|reported_uncorrect|offline_uncorrectable)_raw_value"} offset 1d
+              * on (instance, disk) group_left (serial_number) smartmon_device_info offset 1d
+            ) > 0
+          labels:
+            severity: warning
+          annotations:
+            summary: "The disk {{ $labels.serial_number }} in {{ $labels.instance }} has {{ $value }} new bad blocks or read errors"
+            description: "SMART attribute {{ $labels.smart_id }} went up within a day (5 and 196: blocks replaced, 187 and 198: data that couldn't be read). One is no reason to replace it, more of them are. `smartctl -a` there has all of them."
+        # smartmon.sh leaves an empty file when it fails, so the file's age doesn't tell.
+        - alert: DiskHealthUnknown
+          expr: |
+            (
+              up{job="integrations/unix", instance="hydrogen"}
+              or up{job="node-exporter", instance=~"10[.]20[.]30[.]3[0-2]:9100"}
+            )
+            unless on (instance) smartmon_device_smart_available == 1
+          for: 1h
+          labels:
+            severity: warning
+          annotations:
+            summary: "{{ $labels.instance }} doesn't report its disks' health"
+            description: "A failing disk would go unnoticed. There: `journalctl -u prometheus-node-exporter-smartmon` and `systemctl list-timers`."
+        - alert: ZfsPoolNotOnline
+          expr: node_zfs_zpool_state{state!="online"} == 1
+          for: 5m
+          labels:
+            severity: critical
+          annotations:
+            summary: "The ZFS pool {{ $labels.zpool }} on {{ $labels.instance }} is {{ $labels.state }}"
+            description: "`zpool status {{ $labels.zpool }}` there says which disk. While degraded, it survives no further failure."

@@ -1,0 +1,24 @@
+# UPS sensors only. Home Assistant exports every entity, so anything that isn't
+# a UPS sensor is dropped here before it is stored.
+apiVersion: operator.victoriametrics.com/v1beta1
+kind: VMStaticScrape
+metadata:
+  name: home-assistant-ups
+spec:
+  jobName: home-assistant
+  targetEndpoints:
+    - targets: ["home.0b.au"]
+      scheme: https
+      path: /api/prometheus
+      interval: 1m
+      bearerTokenSecret:
+        name: home-assistant-token
+        key: token
+      metricRelabelConfigs:
+        - action: keep
+          sourceLabels: [entity]
+          regex: 'sensor\.(study_)?ups_.+'
+        # Readings and availability; not the last-updated and change-count series.
+        - action: keep
+          sourceLabels: [__name__]
+          regex: 'homeassistant_(sensor_.+|entity_available)'

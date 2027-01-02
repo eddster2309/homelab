@@ -1,0 +1,24 @@
+# What netbox-sync (netbox namespace) records of the virtual clusters. Its ServiceAccount is
+# in applications/netbox/sync-deploy. Only these two kinds: the slot providers hold owners'
+# emails.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: netbox-sync
+rules:
+- apiGroups: [cluster.x-k8s.io]
+  resources: [clusters, machines]
+  verbs: [get, list]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: netbox-sync
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: netbox-sync
+subjects:
+- kind: ServiceAccount
+  name: netbox-sync
+  namespace: netbox

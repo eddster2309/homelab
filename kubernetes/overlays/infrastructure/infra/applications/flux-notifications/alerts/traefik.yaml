@@ -1,0 +1,18 @@
+---
+apiVersion: notification.toolkit.fluxcd.io/v1
+kind: Alert
+metadata:
+  name: traefik-ready
+  namespace: flux-system
+spec:
+  providerRef:
+    name: notify-from-traefik
+  eventSeverity: info
+  eventSources:
+    - apiVersion: kustomize.toolkit.fluxcd.io/v1
+      kind: Kustomization
+      name: traefik
+  # Matched against the message. Only sent after a change or a recovery, unlike
+  # "Reconciliation finished", which would fire every interval.
+  inclusionList:
+    - "Health check passed"

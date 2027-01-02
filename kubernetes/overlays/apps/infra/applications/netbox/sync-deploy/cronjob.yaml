@@ -1,0 +1,120 @@
+# OPNsense + Proxmox + Kubernetes + FreeIPA DNS -> NetBox -> ClickHouse (netflow.nb_*).
+# Image: registry.git.0b.au/homelab/homelab-network-ui/netbox-sync (GitLab homelab/homelab-network-ui,
+# services/netbox-sync; tests there: uv run pytest). Tag is 1.0.<pipeline iid>, bumped by Renovate
+# with the netflowui group.
+#
+# Rollout: create the Vault credentials, unsuspend, read a dry-run's logs
+# (kubectl -n netbox logs job/<name>), then set SYNC_DRY_RUN to "false".
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: netbox-sync
+spec:
+  # A run takes ~3-5 min (Omada alone ~2.5); every 5 min kept NetBox busy nonstop.
+  # Off the half hour: ipa-backup stops FreeIPA at 03:30 local, and a source that is
+  # down fails the run.
+  schedule: "10-59/15 * * * *"
+  # Forbid only covers Jobs the CronJob creates: a manual `kubectl create job --from`
+  # can race a scheduled run (the sync then removes the duplicate VIPs it finds).
+  concurrencyPolicy: Forbid
+  successfulJobsHistoryLimit: 1
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      backoffLimit: 0
+      # A failed Job keeps KubeJobFailed firing until it is gone, even after later runs succeed.
+      ttlSecondsAfterFinished: 86400
+      activeDeadlineSeconds: 900
+      template:
+        metadata:
+          labels:
+            app: netbox-sync
+        spec:
+          serviceAccountName: netbox-sync
+          restartPolicy: Never
+          imagePullSecrets:
+            - name: netflowui-registry
+          securityContext:
+            runAsUser: 1000
+            runAsGroup: 1000
+            runAsNonRoot: true
+          containers:
+            - name: sync
+              image: registry.git.0b.au/homelab/homelab-network-ui/netbox-sync:1.0.34
+              env:
+                # "true": log planned NetBox writes and skip the ClickHouse export
+                - name: SYNC_DRY_RUN
+                  value: "false"
+                # All but wazuh, while its agents move to version 5: the services of an agent that
+                # doesn't report an inventory yet would be deleted. A source left out is never pruned.
+                - name: SYNC_SOURCES
+                  value: opnsense,proxmox,k8s,ipa,omada,flows,metrics,frigate,bmc,homeassistant,binarylane
+                - name: NETBOX_URL
+                  value: http://netbox.netbox.svc
+                # The firewall's address on the kubernetes VLAN; NET_MGMT (REDACTED_IP) isn't reachable from the nodes
+                - name: OPNSENSE_URL
+                  value: https://REDACTED_IP
+                - name: OMADA_URL
+                  value: https://REDACTED_IP
+                - name: IPA_URL
+                  value: https://ipa01.internal
+                - name: IPA_CA_BUNDLE
+                  value: /etc/ssl/ipa/ca-certificates.crt
+                - name: CLICKHOUSE_URL
+                  value: http://clickhouse-netflow.netflow.svc:8123
+                # Base of the "Traffic" buttons NetBox shows on addresses, devices and VMs
+                - name: NETFLOWUI_URL
+                  value: https://netflow.0b.au
+                - name: SITE_SLUG
+                  value: jack-cbr
+                - name: PVE_CLUSTER
+                  value: pve-jack-cbr
+                - name: FIREWALL_NAME
+                  value: jack-cbr-fw01
+                # Names of the addresses that only BGP has (the Kubernetes ones are named from the cluster)
+                - name: VIP_NAMES
+                  value: "REDACTED_IP=dns,REDACTED_IP=ntp,REDACTED_IP=ldap"
+                # Networks no VLAN has: routes OPNsense learns over BGP, and the capi transport link
+                - name: BGP_PREFIXES
+                  value: "REDACTED_IP/24=BGP services,REDACTED_IP/32=BGP DNS,REDACTED_IP/24=travel,REDACTED_IP/30=capi transport"
+                # Virtual clusters (applications/capi-clusters): slot N takes the Nth /28 of each
+                # range. Either empty: clusters are left alone.
+                - name: CAPI_NAMESPACE
+                  value: capi-clusters
+                - name: CAPI_WORKER_RANGE
+                  value: "REDACTED_IP/22"
+                - name: CAPI_LB_RANGE
+                  value: "REDACTED_IP/22"
+                # address=the machine's own address, for containers whose MAC changes at each
+                # restart: Frigate on the NVR, and ipa02
+                - name: ADDRESS_HOSTS
+                  value: "REDACTED_IP=REDACTED_IP,REDACTED_IP=REDACTED_IP"
+                # container=its machine: ipa02 runs on the NVR
+                - name: CONTAINER_HOSTS
+                  value: "REDACTED_IP=REDACTED_IP"
+                # Networks of throwaway guests: offline after a day unseen, deleted after three
+                - name: EPHEMERAL_PREFIXES
+                  value: "REDACTED_IP/24"
+                # "true": delete leftovers; otherwise they are logged as WOULD DELETE
+                - name: SYNC_CLEANUP
+                  value: "true"
+                # Server BMCs read over Redfish (hydrogen's iLO 4); login BMC_USER/BMC_PASSWORD
+                - name: BMC_HOSTS
+                  value: "REDACTED_IP"
+              envFrom:
+                - secretRef:
+                    name: netbox-sync
+              volumeMounts:
+                - name: ipa-ca
+                  mountPath: /etc/ssl/ipa
+                  readOnly: true
+              resources:
+                requests:
+                  cpu: 50m
+                  memory: 128Mi
+                limits:
+                  memory: 512Mi
+          volumes:
+            - name: ipa-ca
+              configMap:
+                name: ipa-ca

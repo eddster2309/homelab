@@ -1,0 +1,80 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: dlcache
+  labels:
+    app: dlcache
+spec:
+  replicas: 1
+  # two nginx instances must not share the cache directory, even briefly
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: dlcache
+  template:
+    metadata:
+      labels:
+        app: dlcache
+      annotations:
+        reloader.stakater.com/auto: "true"
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsUser: 101
+        runAsNonRoot: true
+        # the NFS CSI driver may ignore this; the share's own permissions then decide
+        fsGroup: 101
+        fsGroupChangePolicy: OnRootMismatch
+      containers:
+        - name: nginx
+          image: nginx/nginx-unprivileged:1.31.11-alpine
+          ports:
+            - name: http
+              containerPort: 8080
+              protocol: TCP
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            initialDelaySeconds: 10
+          securityContext:
+            readOnlyRootFilesystem: true
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: [ALL]
+          volumeMounts:
+            - name: config
+              mountPath: /etc/nginx/nginx.conf
+              subPath: nginx.conf
+              readOnly: true
+            - name: config
+              mountPath: /etc/nginx/proxy.inc
+              subPath: proxy.inc
+              readOnly: true
+            - name: cache
+              mountPath: /cache
+            - name: tmp
+              mountPath: /tmp
+          resources:
+            requests:
+              cpu: 20m
+              memory: 64Mi
+            limits:
+              cpu: "1"
+              memory: 256Mi
+      volumes:
+        - name: config
+          configMap:
+            name: dlcache-config
+        - name: cache
+          persistentVolumeClaim:
+            claimName: dlcache-data
+        # pid file and the temp files of responses that are not cached
+        - name: tmp
+          emptyDir:
+            sizeLimit: 2Gi

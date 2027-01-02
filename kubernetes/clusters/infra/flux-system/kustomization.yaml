@@ -1,0 +1,15 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+- gotk-components.yaml
+- gotk-sync.yaml
+patches:
+# The default of 4 is too few with the virtual clusters' charts: a few slow ones would hold up
+# the home cluster's releases.
+- target:
+    kind: Deployment
+    name: helm-controller
+  patch: |
+    - op: add
+      path: /spec/template/spec/containers/0/args/-
+      value: --concurrent=10

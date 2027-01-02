@@ -1,0 +1,29 @@
+# What capi-storage on hydrogen (garage: pve/ansible/roles/capi_storage) logs in with, from
+# outside the cluster, to learn which clusters exist and give each one its own storage, VM
+# pool and login on Proxmox. It may read the same as capigw01 (router.yaml).
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: capi-storage
+---
+# A token that doesn't expire. It is copied to Vault by hand (capi/storage-login), where
+# the service reads it.
+apiVersion: v1
+kind: Secret
+metadata:
+  name: capi-storage-token
+  annotations:
+    kubernetes.io/service-account.name: capi-storage
+type: kubernetes.io/service-account-token
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: capi-storage
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: capi-router
+subjects:
+- kind: ServiceAccount
+  name: capi-storage

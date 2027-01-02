@@ -1,0 +1,55 @@
+# The servers' client certificates from the host CA, used to push to log.internal
+# and for every connection of a Wazuh agent of version 5. Also the Wazuh manager's own, by the name
+# wazuh.internal, which wazuh01 reports. Each server exports the expiry of its own (garage:
+# vault/ansible/roles/host_cert). They last 30 days, and the server renews its own once half
+# of that is left (host-cert-renew). So less than a third
+# left means that the renewal fails.
+apiVersion: operator.victoriametrics.com/v1beta1
+kind: VMRule
+metadata:
+  name: host-certs
+spec:
+  groups:
+    - name: host-certs
+      rules:
+        - alert: HostCertExpiringSoon
+          # Servers that don't report host_cert_not_before_seconds yet have a certificate for a year.
+          expr: |
+            0 < host_cert_not_after_seconds - time() < (
+              (host_cert_not_after_seconds - host_cert_not_before_seconds)
+              or (host_cert_not_after_seconds * 0 + 365 * 86400)
+            ) / 3
+          for: 1h
+          labels:
+            severity: warning
+          annotations:
+            summary: "The certificate of {{ $labels.name }} expires in {{ $value | humanizeDuration }}"
+            description: "Less than a third of its lifetime is left, and it should have been renewed at half. On the server: `systemctl status host-cert-renew` and `host-cert-renew --check`. For wazuh.core, on wazuh01: `/etc/host-cert-renew.d/wazuh-manager`. Once it expires, its pushes to log.internal are refused and its Wazuh agent is cut off. If it is that of wazuh.core, all agents are."
+        # Machines with a TPM get their certificate with a key in it (garage: "Renewing with a TPM" in
+        # vault/README.md). They check it every day, and the certificate has 15 days or more left then.
+        - alert: HostTpmKeyBroken
+          expr: host_tpm_key_usable == 0
+          for: 1h
+          labels:
+            severity: warning
+          annotations:
+            summary: "{{ $labels.name }} can't use the key in its TPM any more"
+            description: "So it can't renew its client certificate, which expires in 30 days or less. The TPM was cleared, which a BIOS or TPM firmware update can do, or the mainboard was replaced. Sign it up again with a VAULT_TOKEN: deploy it from garage (`./ctl ansible k8s`), or for the NVR run `make cert` in frigate_coreos. If neither happened, look at `host-cert-renew --check` on the machine."
+        - alert: HostTpmCertExpiringSoon
+          expr: host_tpm_cert_not_after_seconds - time() < 180 * 86400
+          for: 1h
+          labels:
+            severity: warning
+          annotations:
+            summary: "The certificate for the key in the TPM of {{ $labels.name }} expires in {{ $value | humanizeDuration }}"
+            description: "It lasts 5 years, and any run of the playbook with a VAULT_TOKEN renews it in the last one: `./ctl ansible k8s` in garage, or for the NVR `make cert` in frigate_coreos. Once it expires, the machine can't renew its client certificate."
+        # A server that pushes only through log.internal stops reporting the moment its
+        # certificate expires, so look back for the last value it sent.
+        - alert: HostCertExpired
+          expr: last_over_time(host_cert_not_after_seconds[7d]) - time() <= 0
+          for: 5m
+          labels:
+            severity: critical
+          annotations:
+            summary: "The certificate of {{ $labels.name }} has expired"
+            description: "log.internal refuses its logs and metrics, and its Wazuh agent is cut off. If it is that of wazuh.core, all agents are. Deploy the server from garage with a VAULT_TOKEN to renew the certificate (wazuh01 for wazuh.core)."

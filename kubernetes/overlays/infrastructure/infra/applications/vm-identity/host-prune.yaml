@@ -1,0 +1,128 @@
+# Leaves each server one valid certificate: revokes the older ones in Vault once the server
+# reports that it uses the newest. See host_prune.py in GitLab homelab/vm-identity.
+#
+# Vault's role host-pruner (garage: vault/terraform/configure/kubernetes.tf) is for this account.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: host-cert-prune
+---
+# For Vault to ask the API server about the pod's token: see rbac.yaml.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: host-cert-prune-auth-delegator
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: system:auth-delegator
+subjects:
+  - kind: ServiceAccount
+    name: host-cert-prune
+    namespace: vm-identity
+---
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: host-cert-prune
+spec:
+  schedule: "17 * * * *"
+  concurrencyPolicy: Forbid
+  startingDeadlineSeconds: 600
+  successfulJobsHistoryLimit: 1
+  # A failed Job fires KubeJobFailed for as long as it exists. Two, and two hours, so that the
+  # alert stays up while every run fails, and clears by itself after a single one.
+  failedJobsHistoryLimit: 2
+  jobTemplate:
+    spec:
+      backoffLimit: 2
+      activeDeadlineSeconds: 600
+      ttlSecondsAfterFinished: 7200
+      template:
+        metadata:
+          labels:
+            app: host-cert-prune
+        spec:
+          serviceAccountName: host-cert-prune
+          restartPolicy: Never
+          imagePullSecrets:
+            - name: vm-identity-registry
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 1000
+            runAsGroup: 1000
+            fsGroup: 1000
+            seccompProfile:
+              type: RuntimeDefault
+          containers:
+            - name: host-cert-prune
+              # Same image and tag as in deployment.yaml; Renovate bumps all five
+              image: registry.git.0b.au/homelab/vm-identity/signer:1.0.12
+              command: [python, /app/host_prune.py]
+              args: [/etc/vm-identity/host-prune.json]
+              securityContext:
+                readOnlyRootFilesystem: true
+                allowPrivilegeEscalation: false
+                capabilities:
+                  drop: [ALL]
+              volumeMounts:
+                - name: config
+                  mountPath: /etc/vm-identity
+                  readOnly: true
+                - name: ipa-ca
+                  mountPath: /etc/ssl/ipa
+                  readOnly: true
+              resources:
+                requests:
+                  cpu: 20m
+                  memory: 64Mi
+                limits:
+                  memory: 256Mi
+          volumes:
+            - name: config
+              configMap:
+                name: vm-identity
+            - name: ipa-ca
+              configMap:
+                name: ipa-ca
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: host-cert-prune
+spec:
+  podSelector:
+    matchLabels:
+      app: host-cert-prune
+  policyTypes: [Ingress, Egress]
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+          podSelector:
+            matchLabels:
+              k8s-app: kube-dns
+      ports:
+        - port: 53
+          protocol: UDP
+        - port: 53
+          protocol: TCP
+    # vault.internal
+    - to:
+        - ipBlock:
+            cidr: REDACTED_IP/32
+      ports:
+        - port: 443
+          protocol: TCP
+    # the metrics: which certificate each server uses
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: monitoring
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: vmselect
+      ports:
+        - port: 8481
+          protocol: TCP
